@@ -1,0 +1,163 @@
+name: CI
+
+on:
+  push:
+    # ci-* branches run CI without a pull request (for fixing CI itself).
+    branches: [main, 'ci-*']
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# No deploy step here. Deploys are manual, staged and approval-gated (PLAN.md §9).
+jobs:
+  checks:
+    name: Typecheck, lint, unit, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Dependency audit (runtime dependencies, high and critical fail)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Typecheck
+        run: npm run typecheck
+      - name: ESLint (incl. no physical left/right Tailwind classes)
+        run: npm run lint:js
+      - name: Stylelint (logical properties only, rem font sizes)
+        run: npm run lint:css
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
+      - name: Initial JS budget (entry + modulepreloads ≤ 200 KB gzip)
+        run: npm run size
+      - name: Bundle secret scan
+        # Only the two public Firebase web keys are allowed; any other key or private key fails.
+        run: node scripts/scan-bundle.mjs dist
+
+  rules:
+    name: Firestore Rules tests (emulator)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Cache emulator binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Rules tests (@firebase/rules-unit-testing)
+        run: npm run test:rules
+
+  worker:
+    name: Worker typecheck and tests (workerd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            worker/package-lock.json
+      - name: Root dependencies (the Worker imports the shared src/model/*, which resolves zod from the root)
+        working-directory: .
+        run: npm ci
+      - run: npm ci
+      - name: Dependency audit (Worker runtime dependencies, high and critical fail)
+        run: npm audit --omit=dev --audit-level=high
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Tests (JWKS, Firestore and Cloudinary faked; @cloudflare/vitest-plugin)
+        run: npm test
+      - name: Attack tests on their own (names start with "ATTACK:")
+        run: npx vitest run -t "ATTACK:"
+      - name: Config builds for staging and production (dry run, nothing deployed)
+        run: |
+          npx wrangler deploy --dry-run --env staging --outdir /tmp/worker-staging
+          npx wrangler deploy --dry-run --env production --outdir /tmp/worker-production
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+
+  e2e:
+    name: E2E, layout guards, a11y
+    needs: [checks, rules, worker]
+    runs-on: ubuntu-latest
+    # Build + three Playwright steps (~800 tests with the guard/axe matrices) on a 2-vCPU runner.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Cache emulator binaries
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/firebase/emulators
+          key: firebase-emulators-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - name: Worker dependencies (wrangler dev serves the upload Worker in e2e)
+        run: npm ci --prefix worker
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: layout-guards library (broken fixtures)
+        run: npx playwright test --project=layout-guards-lib
+      - name: Public pages matrix (layout guards + axe, widths x themes x text sizes)
+        run: npx playwright test --project=app
+      - name: Signed-in flows, recipe matrix and photos against the emulators, Worker and fake Cloudinary
+        # Dependencies run first: emulator → recipes → recipes-matrix-setup → recipes-matrix, photos.
+        run: npx playwright test --project=recipes-matrix --project=photos --project=pwa --project=phase4 --project=page-editor --project=layout-matrix --project=import --project=phase6 --project=phase7 --project=phase8 --project=ux
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+      - name: Upload Playwright report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 14
+
+  gitleaks:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    # gitleaks-action lists the PR commits through the API on pull_request events (403 without
+    # this). Only this job gets it; the workflow default stays contents: read.
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

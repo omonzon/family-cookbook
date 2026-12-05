@@ -1,0 +1,43 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+dist-ssr/
+build/
+coverage/
+*.tsbuildinfo
+
+# test output
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# env / secrets
+.env*
+!.env.example
+
+# logs & OS
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# local secrets, never commit
+keys.txt
+
+# firebase
+.firebase/
+*-debug.log
+firebase-export-*/
+
+# generated e2e Hosting config (emulator CSP), never deploy
+firebase.emulator.json
+/backup/
+
+# stray local artwork (unused; brand source is assets/brand/)
+/logo.jpg

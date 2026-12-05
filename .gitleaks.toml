@@ -1,0 +1,16 @@
+# Firebase web API keys are public identifiers, not secrets (see src/firebase/config.ts).
+# Only these two exact keys are allowed; any other Google API key still fails the scan.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Public Firebase web config keys"
+regexTarget = "match"
+regexes = [
+  '''AIzaSyBsTUZr8By7E-C9bwvO5rBcl8l6md5P_-o''',
+  '''AIzaSyD8JTAE8Kawe-NjDnHYYOlK-r8mrR7RWAo''',
+  # The one fake personal-key fixture used by unit tests (literally "FakeKeyForTests"). Not a real key.
+  '''AIzaSyD3m0-FakeKeyForTests_x9Lq2Rt8Wv1N''',
+  '''AIzaSyP3rs0nalKeyForTests_x9Lq2Rt8Wv1Nab''',
+  '''AIzaSyA12345678901234567890123456789012''',
+]

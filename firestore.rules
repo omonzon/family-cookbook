@@ -1,0 +1,1196 @@
+rules_version = '2';
+
+// Family cookbook. Default deny: anything not matched below is closed (PLAN.md §7.1).
+// Tests: tests/rules/firestore.rules.test.ts (run with `npm run test:rules`).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- helpers ----------
+    function signedIn() {
+      return request.auth != null;
+    }
+    function verifiedEmail() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+    function familyPath(f) {
+      return /databases/$(database)/documents/families/$(f);
+    }
+    function memberPath(f, uid) {
+      return /databases/$(database)/documents/families/$(f)/members/$(uid);
+    }
+    function bookInvitePath(id) {
+      return /databases/$(database)/documents/familyInvites/$(id);
+    }
+    function quotaPath(uid) {
+      return /databases/$(database)/documents/familyInviteQuota/$(uid);
+    }
+    function invitePath(f, inviteId) {
+      return /databases/$(database)/documents/families/$(f)/invites/$(inviteId);
+    }
+    function transferQuotaPath(uid) {
+      return /databases/$(database)/documents/recipeTransferQuota/$(uid);
+    }
+    function isMember(f) {
+      return signedIn() && exists(memberPath(f, request.auth.uid));
+    }
+    function myRole(f) {
+      return get(memberPath(f, request.auth.uid)).data.role;
+    }
+    function isOwner(f) {
+      return isMember(f) && myRole(f) == 'owner';
+    }
+    function canEdit(f) {
+      return isMember(f) && myRole(f) in ['owner', 'editor'];
+    }
+    function isCreator() {
+      return verifiedEmail()
+        && myEmail() in get(/databases/$(database)/documents/config/app).data.creators;
+    }
+    // Text of at most max characters; min is 0 (may be empty) or 1 (not blank, so not empty either:
+    // no size check for it, which keeps recipe writes inside the evaluation budget, S11).
+    function isText(v, min, max) {
+      return v is string && v.size() <= max && (min == 0 || !v.matches('^\\s*$'));
+    }
+    function isId(v) {
+      return v is string && v.matches('^[A-Za-z0-9_-]{1,128}$');
+    }
+    function changedKeys() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+    function optional(d, key, test) {
+      return !(key in d) || test;
+    }
+
+    // ---------- app config (allowlist of family creators); written only from the console ----------
+    // Audit A01-1: only a creator reads it. Sign-in is open to any Google account, so "signed in"
+    // would hand every stranger the creators' email addresses. A non-creator's read is denied,
+    // which the client already treats as "not a creator" (useIsCreator).
+    match /config/{docId} {
+      allow get: if docId == 'app' && verifiedEmail() && myEmail() in resource.data.creators;
+      allow list, write: if false;
+    }
+
+    // ---------- Copy-on-Write shared image reference tracking ----------
+    // Tracks which family books currently reference a shared Cloudinary public_id (`families/<origin>/<imgId>`).
+    // When a photo is replaced or a recipe is purged, its family reference is removed, and the Worker only
+    // destroys the asset in Cloudinary when no other family book references it.
+    // A write changes the list in one direction only: it adds one or two books (the copy flow lists the
+    // source and the target book) or removes one. Every book added is one the writer is a member of
+    // (any role: a viewer copying out of a book lists it as the source); the photo's origin book gets
+    // no exception, so a stranger who learns a publicId cannot pin the photo by (re-)adding its origin,
+    // and a book already listed (or the origin) that the writer belongs to must vouch for the addition.
+    // Every book removed is one the writer edits. The doc id is the publicId with '/' replaced by
+    // '__', so a ref cannot describe another photo.
+    match /sharedImageRefs/{refId} {
+      function refFamilyOk(x) {
+        return isId(x) && isMember(x);
+      }
+      function validRef(d) {
+        return d.keys().hasOnly(['publicId', 'families', 'updatedAt'])
+          && d.keys().hasAll(['publicId', 'families', 'updatedAt'])
+          && d.publicId is string
+          && d.publicId.size() <= 300
+          && d.publicId.matches('^families/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')
+          && !d.publicId.matches('.*/madeit/.*')
+          && d.publicId.replace('/', '__') == refId
+          && d.families is list
+          && d.families.size() <= 50
+          && d.families.toSet().size() == d.families.size()
+          && d.updatedAt == request.time;
+      }
+      // F1: books are added only on the word of a book that already uses the photo: the first (or,
+      // as older clients wrote [listed..., added...], the second) book of the new list is one the
+      // writer is a member of, and it is already listed or is the photo's origin. Without this, a
+      // stranger who learns a publicId could list their own book and keep the photo alive (and use
+      // it as a cover) after its owners delete it.
+      function vouchesAt(before, after, i) {
+        let x = after[i];
+        return refFamilyOk(x) && (x in before || x == request.resource.data.publicId.split('/')[1]);
+      }
+      function vouched(before, after) {
+        return vouchesAt(before, after, 0) || (after.size() > 1 && vouchesAt(before, after, 1));
+      }
+      function refChangeOk(before, after) {
+        let added = after.removeAll(before);
+        let removed = before.removeAll(after);
+        return (removed.size() == 0 && added.size() >= 1 && added.size() <= 2
+            && refFamilyOk(added[0])
+            && (added.size() == 1 || refFamilyOk(added[1]))
+            && vouched(before, after))
+          || (added.size() == 0 && removed.size() == 1 && isId(removed[0]) && canEdit(removed[0]));
+      }
+      allow get: if signedIn();
+      allow list: if false;
+      allow create: if signedIn()
+        && validRef(request.resource.data)
+        && refChangeOk([], request.resource.data.families);
+      allow update: if signedIn()
+        && validRef(request.resource.data)
+        && request.resource.data.publicId == resource.data.publicId
+        && refChangeOk(resource.data.families, request.resource.data.families);
+      // Only the last book's editor removes the ref (an empty list, from older clients, may go too).
+      allow delete: if signedIn()
+        && (resource.data.families.size() == 0
+          || (resource.data.families.size() == 1 && isId(resource.data.families[0]) && canEdit(resource.data.families[0])));
+    }
+
+    // ---------- "open a new book" invites: a manager of any book invites a person to open a book of their own ----------
+    // The invitee becomes the manager (ownerUid and role owner) of a NEW book; the inviter is not a member.
+    // Creating one is limited to managers (`viaFamilyId` is a book I manage) and to 10 per 24 hours: the
+    // rules cannot count documents, so a quota doc per manager carries the count, written in the same
+    // batch and naming the invite it pays for (one increment, one invite).
+    match /familyInviteQuota/{uid} {
+      function quotaShape(d) {
+        return d.keys().hasOnly(['windowStart', 'count', 'lastInviteId'])
+          && d.keys().hasAll(['windowStart', 'count', 'lastInviteId'])
+          && d.windowStart is timestamp
+          && d.count is int
+          && isId(d.lastInviteId);
+      }
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow delete: if signedIn() && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !existsAfter(/databases/$(database)/documents/users/$(uid));
+      allow create: if signedIn() && request.auth.uid == uid
+        && quotaShape(request.resource.data)
+        && request.resource.data.windowStart == request.time
+        && request.resource.data.count == 1;
+      allow update: if signedIn() && request.auth.uid == uid
+        && quotaShape(request.resource.data)
+        && request.resource.data.lastInviteId != resource.data.lastInviteId
+        && ((resource.data.windowStart > request.time - duration.value(1, 'd')
+            && request.resource.data.windowStart == resource.data.windowStart
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= 10)
+          || (resource.data.windowStart <= request.time - duration.value(1, 'd')
+            && request.resource.data.windowStart == request.time
+            && request.resource.data.count == 1));
+    }
+
+    match /familyInvites/{inviteId} {
+      function validBookInvite(d) {
+        return d.keys().hasOnly(['email', 'viaFamilyId', 'createdBy', 'createdAt', 'expiresAt', 'usedBy', 'usedAt', 'familyId'])
+          && d.keys().hasAll(['email', 'viaFamilyId', 'createdBy', 'createdAt', 'expiresAt', 'usedBy', 'usedAt', 'familyId'])
+          && d.email is string
+          && d.email.size() <= 254
+          && d.email == d.email.lower()
+          && d.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+          && d.email != myEmail()
+          && isId(d.viaFamilyId)
+          && isOwner(d.viaFamilyId)
+          && !('fromFamilyInviteId' in get(familyPath(d.viaFamilyId)).data)
+          && d.createdBy == request.auth.uid
+          && d.createdAt == request.time
+          && d.expiresAt is timestamp
+          && d.expiresAt > request.time
+          && d.expiresAt <= request.time + duration.value(7, 'd')
+          && d.usedBy == null
+          && d.usedAt == null
+          && d.familyId == null;
+      }
+
+      // A missing invite reads as "does not exist" (a re-send needs to tell "gone" from "no access").
+      allow get: if signedIn() && (resource == null || resource.data.createdBy == request.auth.uid
+        || (verifiedEmail() && resource.data.email == myEmail()));
+      allow list: if signedIn() && resource.data.createdBy == request.auth.uid;
+      allow create: if verifiedEmail()
+        && inviteId.matches('^[A-Za-z0-9]{20,64}$')
+        && validBookInvite(request.resource.data)
+        && getAfter(quotaPath(request.auth.uid)).data.lastInviteId == inviteId
+        && (!exists(quotaPath(request.auth.uid))
+          || get(quotaPath(request.auth.uid)).data.lastInviteId != inviteId);
+      // Only the invitee marks it used, only while valid, and only while the book it names is created
+      // in the same batch with them as its manager.
+      allow update: if verifiedEmail()
+        && resource.data.email == myEmail()
+        && resource.data.usedBy == null
+        && resource.data.expiresAt > request.time
+        && changedKeys().hasOnly(['usedBy', 'usedAt', 'familyId'])
+        && request.resource.data.usedBy == request.auth.uid
+        && request.resource.data.usedAt == request.time
+        && isId(request.resource.data.familyId)
+        && !exists(familyPath(request.resource.data.familyId))
+        && getAfter(familyPath(request.resource.data.familyId)).data.get('fromFamilyInviteId', '') == inviteId
+        && getAfter(memberPath(request.resource.data.familyId, request.auth.uid)).data.role == 'owner';
+      allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
+    }
+
+    // ---------- item 6: sending recipes to another family (Firestore only). Tests: tests/rules/transfers.rules.test.ts ----------
+    // A send is a plain create: nothing looks the address or any family up, so the sender sees the same
+    // result whatever `toEmail` is. Up to 50 recipes = up to 5 docs of ≤10 sharing a `batchId`. The
+    // addressee claims a doc into a book they manage (once), then an owner or editor of that book accepts
+    // or declines it; the decision empties `recipes`. The receiving client re-validates every recipe with
+    // the Zod schemas: the rules check only the top level of each recipe (they cannot loop).
+    //
+    // Budget (counted by hand; the limit is 1000 expressions, 10 lookups per single write, 20 per batch):
+    // - create: ≈ 230 expressions (≈ 60 fields + ≤10 × ≈ 15 per recipe). Lookups: members/{me} of the
+    //   sending book (exists + get), families/{from} (get), the quota doc (exists + get before, getAfter):
+    //   6 calls on 3 distinct docs. The batch's quota write itself needs none.
+    // - claim: ≈ 25 expressions; members/{me} of the target book (exists + get): 2 calls, 1 doc.
+    // - decide after claiming: ≈ 40 expressions; members/{me} of toFamilyId: 2 calls, 1 doc.
+    // - decline before claiming, delete: ≈ 20 expressions, no lookups.
+    // - expiry (S10): ≈ 25 expressions; after the claim members/{me} of toFamilyId: 2 calls, 1 doc.
+    // - get / list: ≤ 15 expressions; at most members/{me} of toFamilyId: 2 calls, 1 doc.
+    match /recipeTransferQuota/{uid} {
+      function transferQuotaShape(d) {
+        return d.keys().hasOnly(['windowStart', 'count', 'lastTransferId'])
+          && d.keys().hasAll(['windowStart', 'count', 'lastTransferId'])
+          && d.windowStart is timestamp
+          && d.count is int
+          && isId(d.lastTransferId);
+      }
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+      allow delete: if signedIn() && request.auth.uid == uid
+        && exists(/databases/$(database)/documents/users/$(uid))
+        && !existsAfter(/databases/$(database)/documents/users/$(uid));
+      allow create: if signedIn() && request.auth.uid == uid
+        && transferQuotaShape(request.resource.data)
+        && request.resource.data.windowStart == request.time
+        && request.resource.data.count == 1;
+      // One more inside the 24-hour window (at most 20), or a new window starting now at one. The
+      // named doc must change on every write, so one increment pays for exactly one transfer doc.
+      allow update: if signedIn() && request.auth.uid == uid
+        && transferQuotaShape(request.resource.data)
+        && request.resource.data.lastTransferId != resource.data.lastTransferId
+        && ((resource.data.windowStart > request.time - duration.value(1, 'd')
+            && request.resource.data.windowStart == resource.data.windowStart
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.count <= 20)
+          || (resource.data.windowStart <= request.time - duration.value(1, 'd')
+            && request.resource.data.windowStart == request.time
+            && request.resource.data.count == 1));
+    }
+
+    match /recipeTransfers/{transferId} {
+      // Recipe i (if there is one) is a map with only the transfer keys and a content map. Rules
+      // cannot loop, so validRecipes calls this for each index 0..9 and the size check caps it at 10.
+      function transferRecipeOk(r, i, keys) {
+        return i >= r.size()
+          || (r[i] is map
+            && r[i].keys().hasOnly(keys)
+            && r[i].get('content', null) is map
+            && r[i].get('options', {}) is map
+            && r[i].get('source', {}) is map);
+      }
+      function validRecipes(r) {
+        let keys = ['content', 'source', 'options'];
+        return r is list && r.size() >= 1 && r.size() <= 10
+          && transferRecipeOk(r, 0, keys) && transferRecipeOk(r, 1, keys) && transferRecipeOk(r, 2, keys)
+          && transferRecipeOk(r, 3, keys) && transferRecipeOk(r, 4, keys) && transferRecipeOk(r, 5, keys)
+          && transferRecipeOk(r, 6, keys) && transferRecipeOk(r, 7, keys) && transferRecipeOk(r, 8, keys)
+          && transferRecipeOk(r, 9, keys);
+      }
+      // Who sends is never free text: uid, book name, member name and email all come from auth or the
+      // stored docs, and the sender must be an owner or editor of the sending book now.
+      function validTransfer(d) {
+        let keys = ['fromUid', 'fromFamilyId', 'fromFamilyName', 'fromName', 'fromEmail', 'toEmail', 'batchId',
+          'part', 'parts', 'recipeCount', 'recipes', 'createdAt', 'expiresAt', 'status',
+          'toFamilyId', 'decidedBy', 'decidedAt', 'acceptedCount'];
+        return d.keys().hasOnly(keys) && d.keys().hasAll(keys)
+          && d.fromUid == request.auth.uid
+          && isId(d.fromFamilyId)
+          && canEdit(d.fromFamilyId)
+          && d.fromFamilyName == get(familyPath(d.fromFamilyId)).data.name
+          && d.fromName is string && d.fromName.size() <= 80
+          && d.fromName == get(memberPath(d.fromFamilyId, request.auth.uid)).data.get('displayName', '')
+          && d.fromEmail == myEmail()
+          && d.toEmail is string
+          && d.toEmail.size() <= 254
+          && d.toEmail == d.toEmail.lower()
+          && d.toEmail.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+          && d.toEmail != myEmail()
+          && isId(d.batchId)
+          && d.part is int && d.parts is int
+          && d.part >= 1 && d.part <= d.parts && d.parts <= 5
+          && validRecipes(d.recipes)
+          && d.recipeCount is int && d.recipeCount == d.recipes.size()
+          && d.createdAt == request.time
+          && d.expiresAt is timestamp
+          && d.expiresAt > request.time
+          && d.expiresAt <= request.time + duration.value(30, 'd')
+          && d.status == 'pending'
+          && d.toFamilyId == null
+          && d.decidedBy == null
+          && d.decidedAt == null
+          && d.acceptedCount == null;
+      }
+      // The sender; managers of the sending book; the addressee while it is unclaimed (verified email, any case);
+      // after the claim, owners and editors of the book it was claimed into. Each branch matches one client query:
+      // fromUid == me; fromFamilyId == A; toEmail == myEmail && toFamilyId == null; toFamilyId == B.
+      function readsTransfer(d) {
+        return d.fromUid == request.auth.uid
+          || (d.toFamilyId == null && verifiedEmail() && d.toEmail == myEmail())
+          || (d.toFamilyId != null && canEdit(d.toFamilyId))
+          || (d.fromFamilyId != null && isOwner(d.fromFamilyId));
+      }
+      // A decision: by me, now, and the recipes dropped (nothing can be added back: every update
+      // below requires 'pending').
+      function decidedNow(d) {
+        return d.decidedBy == request.auth.uid
+          && d.decidedAt == request.time
+          && d.recipes == [];
+      }
+      function addressedToMe() {
+        return verifiedEmail()
+          && resource.data.status == 'pending'
+          && resource.data.toFamilyId == null
+          && resource.data.toEmail == myEmail();
+      }
+
+      allow get: if signedIn() && readsTransfer(resource.data);
+      allow list: if signedIn() && resource.data.fromUid == request.auth.uid;
+      allow list: if verifiedEmail() && resource.data.toFamilyId == null && resource.data.toEmail == myEmail();
+      allow list: if signedIn() && resource.data.toFamilyId != null && canEdit(resource.data.toFamilyId);
+      allow list: if signedIn() && resource.data.fromFamilyId != null && isOwner(resource.data.fromFamilyId);
+      // The quota doc is written in the same batch and names this very doc (as familyInvites).
+      allow create: if verifiedEmail()
+        && transferId.matches('^[A-Za-z0-9]{20,64}$')
+        && validTransfer(request.resource.data)
+        && getAfter(transferQuotaPath(request.auth.uid)).data.lastTransferId == transferId
+        && (!exists(transferQuotaPath(request.auth.uid))
+          || get(transferQuotaPath(request.auth.uid)).data.lastTransferId != transferId);
+      // 1. Claim: the addressee, once, while unexpired, into a book they manage. Only toFamilyId.
+      allow update: if addressedToMe()
+        && resource.data.expiresAt > request.time
+        && changedKeys().hasOnly(['toFamilyId'])
+        && isId(request.resource.data.toFamilyId)
+        && isOwner(request.resource.data.toFamilyId);
+      // 2. Decline before claiming: the addressee, also once expired.
+      allow update: if addressedToMe()
+        && changedKeys().hasOnly(['status', 'decidedBy', 'decidedAt', 'recipes'])
+        && request.resource.data.status == 'declined'
+        && decidedNow(request.resource.data);
+      // 3. Decide after claiming: an owner or editor of toFamilyId. Accepting needs an unexpired
+      // transfer and a count of at most recipeCount; declining is always possible, with count 0.
+      allow update: if resource.data.status == 'pending'
+        && resource.data.toFamilyId != null
+        && changedKeys().hasOnly(['status', 'decidedBy', 'decidedAt', 'recipes', 'acceptedCount'])
+        && decidedNow(request.resource.data)
+        && ((request.resource.data.status == 'accepted'
+            && resource.data.expiresAt > request.time
+            && request.resource.data.acceptedCount is int
+            && request.resource.data.acceptedCount >= 0
+            && request.resource.data.acceptedCount <= resource.data.recipeCount)
+          || (request.resource.data.status == 'declined' && request.resource.data.acceptedCount == 0))
+        && canEdit(resource.data.toFamilyId);
+      // 4. Expiry (S10): the app empties a transfer on its own once it has expired (expireTransferIn).
+      // Only the server's clock says so, never the device's: a clock running ahead must not empty a
+      // valid transfer. Nobody decided, so decidedBy stays null. Before the claim the addressee;
+      // after it an owner or editor of toFamilyId (with count 0). ≈ 25 expressions; after the claim
+      // members/{me} of toFamilyId (exists + get): 2 calls, 1 doc.
+      allow update: if resource.data.status == 'pending'
+        && resource.data.expiresAt <= request.time
+        && request.resource.data.status == 'declined'
+        && request.resource.data.decidedAt == request.time
+        && request.resource.data.recipes == []
+        && ((resource.data.toFamilyId == null
+            && addressedToMe()
+            && changedKeys().hasOnly(['status', 'decidedAt', 'recipes']))
+          || (resource.data.toFamilyId != null
+            && changedKeys().hasOnly(['status', 'decidedAt', 'recipes', 'acceptedCount'])
+            && request.resource.data.acceptedCount == 0
+            && canEdit(resource.data.toFamilyId)));
+      // The sender or a manager of the sending book revokes before a decision or tidies up afterwards. Nobody else.
+      allow delete: if signedIn() && (resource.data.fromUid == request.auth.uid || (resource.data.fromFamilyId != null && isOwner(resource.data.fromFamilyId)));
+    }
+
+    // ---------- user profile: prefs only, owner-only ----------
+    match /users/{uid} {
+      // Phase 8a: legal consent {version, acceptedAt}. acceptedAt must be the server's time (never
+      // the client's clock). Checked only when it changes; later profile writes carry it unchanged.
+      function validLegal(d) {
+        return !('legal' in d)
+          || (resource != null && d.legal == resource.data.get('legal', null))
+          || (d.legal is map
+            && d.legal.keys().hasOnly(['version', 'acceptedAt'])
+            && d.legal.keys().hasAll(['version', 'acceptedAt'])
+            && d.legal.version is string
+            && d.legal.version.matches('^[0-9A-Za-z.-]{1,20}$')
+            && d.legal.acceptedAt == request.time);
+      }
+      function validUser(d) {
+        return d.keys().hasOnly(['theme', 'textScale', 'lastFamilyId', 'displayName', 'legal', 'updatedAt', 'schemaVersion'])
+          && d.updatedAt == request.time
+          && validLegal(d)
+          && optional(d, 'theme', d.get('theme', '') in ['system', 'light', 'dark'])
+          && optional(d, 'textScale', d.get('textScale', 0) in [87.5, 100, 112.5, 125, 150])
+          && optional(d, 'lastFamilyId', d.get('lastFamilyId', null) == null || isId(d.get('lastFamilyId', '')))
+          && optional(d, 'displayName', isText(d.get('displayName', ''), 0, 80))
+          && optional(d, 'schemaVersion', d.get('schemaVersion', 0) == 1);
+      }
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create, update: if signedIn() && request.auth.uid == uid && validUser(request.resource.data);
+      // Phase 7: "delete my account" removes my profile.
+      allow delete: if signedIn() && request.auth.uid == uid;
+      allow list: if false;
+
+      // Item 6: senders this user does not want transfers from. Private: only the user reads,
+      // blocks (create) and unblocks (delete); the client hides those senders' transfers.
+      match /blockedSenders/{senderUid} {
+        allow get, list: if signedIn() && request.auth.uid == uid;
+        allow create: if signedIn() && request.auth.uid == uid
+          && isId(senderUid)
+          && request.resource.data.keys().hasOnly(['blockedAt', 'label'])
+          && request.resource.data.keys().hasAll(['blockedAt', 'label'])
+          && request.resource.data.blockedAt == request.time
+          && isText(request.resource.data.label, 0, 80);
+        allow update: if false;
+        allow delete: if signedIn() && request.auth.uid == uid;
+      }
+    }
+
+    // A user finds their families through their own membership docs (collection-group query).
+    match /{path=**}/members/{memberId} {
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    // Phase 7: my own "I made this" entries and comments across families, for "delete my account".
+    match /{path=**}/madeIt/{entryId} {
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    match /{path=**}/comments/{entryId} {
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+
+    // ---------- star ratings ("כמה טעים"), one doc per member: families/{f}/recipes/{r}/ratings/{uid} ----------
+    // Tests: tests/rules/stars.rules.test.ts. Its own block (not on the recipe doc, whose evaluation
+    // budget is nearly used up). Every member rates, viewers too (rating is not editing, like
+    // "הכנתי את זה"); only their own doc. The doc also carries `uid`, so "delete my account" finds
+    // mine across families with a collection-group query. Purging a recipe removes its ratings in the
+    // same batch (src/recipes/api.ts → purgeRecipe), like its entries.
+    match /{path=**}/ratings/{ratingId} {
+      allow list: if signedIn() && resource.data.uid == request.auth.uid;
+    }
+    match /families/{f}/recipes/{recipeId}/ratings/{ratingId} {
+      function ratedRecipePath() {
+        return /databases/$(database)/documents/families/$(f)/recipes/$(recipeId);
+      }
+      function validRating(d) {
+        return d.keys().hasOnly(['uid', 'stars', 'updatedAt'])
+          && d.keys().hasAll(['uid', 'stars', 'updatedAt'])
+          && d.uid == request.auth.uid
+          && d.stars is int && d.stars >= 1 && d.stars <= 5
+          && d.updatedAt == request.time;
+      }
+      allow get, list: if isMember(f);
+      allow create, update: if signedIn() && ratingId == request.auth.uid
+        && validRating(request.resource.data)
+        && isMember(f)
+        && exists(ratedRecipePath());
+      allow delete: if (signedIn() && ratingId == request.auth.uid)
+        || (canEdit(f) && !existsAfter(ratedRecipePath()));
+    }
+
+    // ---------- families ----------
+    match /families/{f} {
+      function validName(n) {
+        return isText(n, 1, 60);
+      }
+
+      allow get: if isMember(f);
+      allow list: if false;
+      // Opening a book with a "new book" invite (familyInvites): the invite is the only way past the
+      // creators allowlist. It must belong to my verified email, be unused and unexpired, and be marked
+      // used by me, naming this very book, in the same batch (the invite's own update rule checks the
+      // other direction), so one invite opens exactly one book.
+      // Only the invite's own update rule can set usedBy (create requires null, and a deleted invite makes
+      // getAfter fail), and it checks the address, unused and expiry on the stored invite; so the family
+      // only looks at the invite as it is AFTER the batch (one lookup less: a family-creating batch with
+      // all option lists is close to the 20-lookup limit).
+      function redeemsBookInvite() {
+        let id = request.resource.data.get('fromFamilyInviteId', '');
+        let after = getAfter(bookInvitePath(id)).data;
+        return id.matches('^[A-Za-z0-9]{20,64}$')
+          && verifiedEmail()
+          && after.email == myEmail()
+          && after.usedBy == request.auth.uid
+          && after.familyId == f;
+      }
+      // Created together with the owner's member doc in one batch.
+      allow create: if ((!('fromFamilyInviteId' in request.resource.data) && isCreator()) || redeemsBookInvite())
+        && request.resource.data.keys().hasOnly(['name', 'ownerUid', 'createdAt', 'schemaVersion', 'kitniyotOnPassover', 'fromFamilyInviteId'])
+        && request.resource.data.keys().hasAll(['name', 'ownerUid', 'createdAt', 'schemaVersion'])
+        && validName(request.resource.data.name)
+        && request.resource.data.get('kitniyotOnPassover', false) is bool
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.schemaVersion == 1
+        && getAfter(memberPath(f, request.auth.uid)).data.role == 'owner';
+      allow update: if isOwner(f)
+        && ((changedKeys().hasOnly(['name', 'kitniyotOnPassover'])
+            && validName(request.resource.data.name)
+            && request.resource.data.get('kitniyotOnPassover', false) is bool)
+          // Several managers: `ownerUid` is the creator, and always names a member who is a manager
+          // (that is what keeps a family from ever having none). Only the creator moves it, to another
+          // manager, and in the same batch steps down to editor or leaves (members rules below).
+          || (changedKeys().hasOnly(['ownerUid'])
+            && resource.data.ownerUid == request.auth.uid
+            && isId(request.resource.data.ownerUid)
+            && request.resource.data.ownerUid != request.auth.uid
+            && getAfter(memberPath(f, request.resource.data.ownerUid)).data.role == 'owner'
+            && (!existsAfter(memberPath(f, request.auth.uid))
+              || getAfter(memberPath(f, request.auth.uid)).data.role != 'owner')));
+      // Phase 7: the creator deleting their account deletes the family, in the same batch as their own
+      // member doc (recipes are trashed and purged before; PLAN.md §11.11, §12.9). The rules cannot count
+      // members: "only when alone" is checked by the client (assertAlone), as before. Only the creator.
+      allow delete: if isOwner(f) && resource.data.ownerUid == request.auth.uid
+        && !existsAfter(memberPath(f, request.auth.uid));
+
+      // ---------- members ----------
+      match /members/{uid} {
+        function validMember(d) {
+          return d.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'joinedAt', 'inviteId'])
+            && d.keys().hasAll(['uid', 'email', 'role', 'joinedAt'])
+            && d.uid == request.auth.uid
+            && d.email == myEmail()
+            && d.joinedAt == request.time
+            && d.role in ['owner', 'editor', 'viewer']
+            && optional(d, 'displayName', isText(d.get('displayName', ''), 0, 80));
+        }
+        // The creator becomes owner of a family that is being created in this same batch.
+        function ownerBootstrap(d) {
+          return d.role == 'owner'
+            && !('inviteId' in d)
+            && !exists(familyPath(f))
+            && getAfter(familyPath(f)).data.ownerUid == request.auth.uid;
+        }
+        // An invitee joins with exactly the invited role. Personal invites (email != '') are burned
+        // in the same batch; open family links (email == '') stay usable by family members until expiry/revocation.
+        // Whoever holds an open link joins without a personal address, so an open link only makes viewers
+        // (an open link created as editor before this rule simply stops working), and never someone a
+        // manager removed (blocked/{uid}, below) while the link is still valid.
+        function acceptsInvite(d) {
+          let inviteId = d.get('inviteId', '');
+          let inv = get(invitePath(f, inviteId)).data;
+          return inviteId.matches('^[A-Za-z0-9]{20,64}$')
+            && exists(invitePath(f, inviteId))
+            && inv.expiresAt > request.time
+            && d.role == inv.role
+            && (
+              (inv.email != ''
+                && inv.email == myEmail()
+                && inv.usedBy == null
+                && getAfter(invitePath(f, inviteId)).data.usedBy == request.auth.uid)
+              || (inv.email == '' && d.role == 'viewer'
+                && !exists(/databases/$(database)/documents/families/$(f)/blocked/$(request.auth.uid)))
+            );
+        }
+
+        allow get, list: if isMember(f);
+        allow get: if signedIn() && request.auth.uid == uid;
+        allow create: if verifiedEmail()
+          && uid == request.auth.uid
+          && validMember(request.resource.data)
+          && (ownerBootstrap(request.resource.data) || acceptsInvite(request.resource.data));
+        // A manager sets anyone who is not a manager to editor, viewer or manager; demotes another
+        // manager to editor, but never the creator (family.ownerUid); and may step down to editor
+        // themselves unless they are the creator (who first hands over, in the same batch). The creator
+        // is always a manager, so two managers demoting each other at once cannot leave none.
+        allow update: if isOwner(f)
+          && changedKeys().hasOnly(['role'])
+          && ((resource.data.role != 'owner' && request.resource.data.role in ['editor', 'viewer', 'owner'])
+            || (resource.data.role == 'owner' && request.resource.data.role == 'editor'
+              && uid != request.auth.uid && uid != get(familyPath(f)).data.ownerUid)
+            || (uid == request.auth.uid && request.resource.data.role == 'editor'
+              && getAfter(familyPath(f)).data.ownerUid != uid));
+        // A manager removes a member who is not a manager, and anyone leaves. A manager leaves if they
+        // are not the creator, or are the creator and the same batch moves ownerUid to another manager;
+        // the creator also leaves together with the whole family (a sole manager deleting their account).
+        allow delete: if (resource.data.role != 'owner'
+            && (isOwner(f) || (signedIn() && uid == request.auth.uid)))
+          || (signedIn() && uid == request.auth.uid && !existsAfter(familyPath(f)))
+          || (signedIn() && uid == request.auth.uid && existsAfter(familyPath(f))
+            && getAfter(familyPath(f)).data.ownerUid != uid
+            && getAfter(memberPath(f, getAfter(familyPath(f)).data.ownerUid)).data.role == 'owner');
+      }
+
+      // ---------- blocked: members a manager removed, kept out of open family links ----------
+      // Written in the same batch as the removal (src/families/blocking.ts); a manager unblocks by
+      // deleting it. Leaving on your own writes none. Only managers see or change the list.
+      // An entry is written only for someone who is not a member after the write: either the same
+      // batch deletes their member doc (a removal, which the members rules allow only for non-managers
+      // and never for the creator), or they are not a member at all. So a manager cannot shut a current
+      // member or the creator out of open links behind their back. A second removal (removed, re-invited
+      // personally, rejoined, removed again) overwrites the old entry, so update is the same as create.
+      // Lookups: members/{me} (exists + get) and members/{uid} after the write: 3 calls, 2 docs.
+      match /blocked/{uid} {
+        function validBlock() {
+          return isOwner(f)
+            && isId(uid)
+            && request.resource.data.keys().hasOnly(['uid', 'blockedAt', 'by'])
+            && request.resource.data.keys().hasAll(['uid', 'blockedAt', 'by'])
+            && request.resource.data.uid == uid
+            && request.resource.data.blockedAt == request.time
+            && request.resource.data.by == request.auth.uid
+            && !existsAfter(memberPath(f, uid));
+        }
+        allow get, list: if isOwner(f);
+        allow create, update: if validBlock();
+        allow delete: if isOwner(f);
+      }
+
+      // ---------- invites: personal (bound to an email, one-time) or open family link (email == ''), 7-day expiry ----------
+      match /invites/{inviteId} {
+        function validInvite(d) {
+          return d.keys().hasOnly(['email', 'role', 'familyName', 'createdBy', 'createdAt', 'expiresAt', 'usedBy', 'usedAt'])
+            && d.keys().hasAll(['email', 'role', 'familyName', 'createdBy', 'createdAt', 'expiresAt', 'usedBy', 'usedAt'])
+            && d.email is string
+            && (d.email == ''
+              || (d.email.size() <= 254
+                && d.email == d.email.lower()
+                && d.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')))
+            && d.role in ['editor', 'viewer']
+            && (d.email != '' || d.role == 'viewer')
+            && d.familyName == get(familyPath(f)).data.name
+            && d.createdBy == request.auth.uid
+            && d.createdAt == request.time
+            && d.expiresAt is timestamp
+            && d.expiresAt > request.time
+            && d.expiresAt <= request.time + duration.value(7, 'd')
+            && d.usedBy == null
+            && d.usedAt == null;
+        }
+
+        allow list: if isOwner(f);
+        allow get: if isOwner(f) || (verifiedEmail() && (resource.data.email == '' || resource.data.email == myEmail()));
+        // The id is the token: at least 20 random characters (a Firestore auto-id).
+        allow create: if isOwner(f)
+          && inviteId.matches('^[A-Za-z0-9]{20,64}$')
+          && validInvite(request.resource.data);
+        // Only the invitee marks it used, only while valid, and only while joining in the same batch.
+        allow update: if verifiedEmail()
+          && resource.data.email == myEmail()
+          && resource.data.usedBy == null
+          && resource.data.expiresAt > request.time
+          && changedKeys().hasOnly(['usedBy', 'usedAt'])
+          && request.resource.data.usedBy == request.auth.uid
+          && request.resource.data.usedAt == request.time
+          && getAfter(memberPath(f, request.auth.uid)).data.get('inviteId', '') == inviteId;
+        allow delete: if isOwner(f);
+      }
+
+      // ---------- recipes (Phase 2). Shape: src/model/recipe.ts; tests: tests/rules/recipes.rules.test.ts ----------
+      // Rules cannot loop over lists, so they check top-level fields, list sizes and the total
+      // ingredient count; per-item limits are enforced by the shared Zod schema on the client.
+      match /recipes/{recipeId} {
+        function recipeKeys() {
+          return ['title', 'story', 'fromPerson', 'servings', 'prepMin', 'cookMin', 'kashrut',
+            'ingredientGroups', 'steps', 'dietIds', 'occasionIds', 'courseIds', 'mainIngredientIds', 'cuisineIds',
+            'shabbatKeepWarm', 'makeAhead', 'servedCold', 'passover', 'coverImageId', 'originalScanIds', 'source', 'searchText',
+            'createdBy', 'createdAt', 'updatedBy', 'updatedAt', 'version', 'schemaVersion', 'deletedAt', 'deletedBy'];
+        }
+        function nullableInt(v, min, max) {
+          return v == null || (v is int && v >= min && v <= max);
+        }
+        function tagList(v) {
+          return v is list && v.size() <= 20;
+        }
+        function itemsIn(groups, i) {
+          return i < groups.size() ? groups[i].items.size() : 0;
+        }
+        // At most 10 groups and 100 ingredients across them. The same limit as ever, written to spend
+        // less of the evaluation budget (S11): a recipe with up to 2 groups sums two indexes, up to 5
+        // sums five, up to 8 eight and otherwise ten; the indexes the size guarantees are read without a
+        // bounds check (the ratings step split 6-10 in two, which gives the largest import back some budget).
+        function validGroups(g) {
+          return g is list && g.size() <= 10
+            && (g.size() <= 2
+              ? itemsIn(g, 0) + itemsIn(g, 1) <= 100
+              : g.size() <= 5
+                ? g[0].items.size() + g[1].items.size() + g[2].items.size() + itemsIn(g, 3) + itemsIn(g, 4) <= 100
+                : g.size() <= 8
+                  ? g[0].items.size() + g[1].items.size() + g[2].items.size() + g[3].items.size() + g[4].items.size()
+                    + g[5].items.size() + itemsIn(g, 6) + itemsIn(g, 7) <= 100
+                  : g[0].items.size() + g[1].items.size() + g[2].items.size() + g[3].items.size() + g[4].items.size()
+                    + g[5].items.size() + g[6].items.size() + g[7].items.size() + g[8].items.size() + itemsIn(g, 9) <= 100);
+        }
+        // A Cloudinary public_id in this family's own folder (Phase 3): never a URL, never another
+        // family's image. Step images and scans are checked per item by the client schema.
+        function familyImage(v) {
+          return v is string && v.size() <= 300
+            && v.matches('^families/' + f + '/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$');
+        }
+        // A recipe cover photo in this family's folder, the stored cover unchanged, or (S11) a photo of
+        // another book that this book shares (Copy-on-Write): sharedImageRefs/{publicId with '/' →
+        // '__'} names this very photo and lists this book. The ref is written before the recipe or in
+        // the same batch (getAfter). The client-written 'family-transfer' marker no longer counts.
+        // One lookup, only when the cover is new and from another book's folder.
+        function recipeCoverImage(v, old) {
+          return familyImage(v)
+            || v == old.get('coverImageId', null)
+            || sharedCover(v);
+        }
+        function sharedCover(v) {
+          let ref = getAfter(/databases/$(database)/documents/sharedImageRefs/$(v.replace('/', '__')));
+          return v is string && v.size() <= 300
+            && v.matches('^families/[A-Za-z0-9_-]{1,128}/[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$')
+            && ref != null && ref.data.publicId == v && f in ref.data.families;
+        }
+        // S11b: nutrition (src/model/recipeSchema.ts → RecipeNutritionSchema) with the client schema's
+        // own limits, so nothing the app writes is refused: a whole dish of up to 1000 servings (the
+        // servings cap) at ~200 kcal a serving is 200,000 kcal; 20,000 g of protein, carbs or fat and
+        // 10,000 g of fiber are far above any real dish and still bound nonsense. The four totals are
+        // required, as in the schema (the app reads a map without them as no nutrition and never
+        // writes one); fiberG (or null), ingredientsFingerprint, source and stale are optional.
+        // Budget (the recipe rules are close to the 1000-expression limit): comparing a number with
+        // anything but a number is an error, which refuses the write, so `x >= 0 && x <= max` is the
+        // type check too (NaN fails both); matches() is the string check for the fingerprint and source.
+        // Ratings (src/model/nutritionSchema.ts → NUTRITION_MAX): the optional extras sugarG and satFatG
+        // (≤ 20,000 g), sodiumMg (≤ 2,000,000 mg: 2 g a serving × 1000) and weightG (the cooked dish,
+        // ≤ 1,000,000 g), each a number or null. A map without them (every map stored before them, and
+        // every local estimate) takes the first hasOnly and costs exactly what it did before (budget: the
+        // most expensive import create is at the limit, so a create never carries the extras: they come
+        // with the ratings-only write, ratingsOnly below); a map with them pays for nutritionExtras.
+        function validNutrition(n) {
+          let k = n.keys();
+          return (k.hasOnly(['calories', 'proteinG', 'carbsG', 'fatG', 'fiberG', 'ingredientsFingerprint', 'source', 'stale'])
+              || (k.hasOnly(['calories', 'proteinG', 'carbsG', 'fatG', 'fiberG', 'ingredientsFingerprint', 'source', 'stale',
+                  'sugarG', 'satFatG', 'sodiumMg', 'weightG']) && nutritionExtras(n)))
+            && n.calories >= 0 && n.calories <= 200000
+            && n.proteinG >= 0 && n.proteinG <= 20000
+            && n.carbsG >= 0 && n.carbsG <= 20000
+            && n.fatG >= 0 && n.fatG <= 20000
+            && (n.get('fiberG', null) == null || (n.fiberG >= 0 && n.fiberG <= 10000))
+            && n.get('ingredientsFingerprint', '').matches('(?s).{0,500}')
+            && n.get('source', 'ai').matches('ai|local|manual')
+            && n.get('stale', false) is bool;
+        }
+        // Each extra: absent, null, or a number from 0 to its limit (comparing anything else is an error).
+        function nutritionExtras(n) {
+          return (n.get('sugarG', null) == null || (n.sugarG >= 0 && n.sugarG <= 20000))
+            && (n.get('satFatG', null) == null || (n.satFatG >= 0 && n.satFatG <= 20000))
+            && (n.get('sodiumMg', null) == null || (n.sodiumMg >= 0 && n.sodiumMg <= 2000000))
+            && (n.get('weightG', null) == null || (n.weightG >= 0 && n.weightG <= 1000000));
+        }
+        // Ratings (src/model/profile.ts → RecipeProfile; the client schema is RecipeProfileSchema). Optional:
+        // recipes saved before it have none. Checked only when it changes (validRecipe, ratingsOnly). A
+        // create never carries it (the most expensive import create is at the 1000-expression limit): it
+        // comes with the ratings-only write right after. Written to stay cheap all the same:
+        // - exactly ten keys: the map has ten, and every one of the ten names is read below (a missing one
+        //   is an error, which refuses the write);
+        // - difficulty 1-3, spice 0-3, kidsCanHelp and freezable true/false, waitMin a whole number 0-10080,
+        //   basis a short lowercase hash; each may be null;
+        // - allergens, equipment and manual: [] or the app's fixed words joined by commas (a list literal
+        //   costs one expression per element, a regular expression does not), the list size bounded by the
+        //   repetition; join() of anything but a list is an error (the enums are app constants, not
+        //   user-editable option lists);
+        // - clarity: null, or exactly score 1-5 and fixes: [] or at most 5 notes of 1-120 characters
+        //   (joined with U+0000, which cleaned AI text and the client schema never contain). A number among
+        //   the notes would print as text and pass; the reader (readProfile) keeps only strings.
+        function validProfile(p) {
+          return p.size() == 10
+            && p.difficulty in [1, 2, 3, null]
+            && p.spice in [0, 1, 2, 3, null]
+            && p.kidsCanHelp in [true, false, null]
+            && p.freezable in [true, false, null]
+            && (p.waitMin == null || (p.waitMin is int && p.waitMin >= 0 && p.waitMin <= 10080))
+            && (p.basis == null || p.basis.matches('[a-z0-9]{1,32}'))
+            && (p.allergens == [] || p.allergens.join(',').matches(
+                '(gluten|eggs|dairy|peanuts|treeNuts|sesame|soy|fish|shellfish|celery|mustard)'
+                + '(,(gluten|eggs|dairy|peanuts|treeNuts|sesame|soy|fish|shellfish|celery|mustard)){0,10}'))
+            && (p.equipment == [] || p.equipment.join(',').matches(
+                '(oven|mixer|standMixer|foodProcessor|blender|immersionBlender|pressureCooker|slowCooker|grill|airFryer|deepFryer|thermometer|springform)'
+                + '(,(oven|mixer|standMixer|foodProcessor|blender|immersionBlender|pressureCooker|slowCooker|grill|airFryer|deepFryer|thermometer|springform)){0,12}'))
+            && (p.manual == [] || p.manual.join(',').matches(
+                '(difficulty|kidsCanHelp|waitMin|spice|freezable|allergens|equipment|clarity)'
+                + '(,(difficulty|kidsCanHelp|waitMin|spice|freezable|allergens|equipment|clarity)){0,7}'))
+            && (p.clarity == null || (p.clarity.size() == 2 && p.clarity.score in [1, 2, 3, 4, 5]
+              && (p.clarity.fixes == [] || p.clarity.fixes.join('\u0000').matches('[^\u0000]{1,120}(\u0000[^\u0000]{1,120}){0,4}'))));
+        }
+        // PLAN.md §13ב source shape (Phase 5: AI import). Links are https only (they are shown as
+        // links in the "source" block); originalText is the caption/page/pasted text, shown as text.
+        function httpsUrl(v) {
+          return v is string && v.size() <= 2048 && v.matches('^https://[^ ]+$');
+        }
+        // A new source (create, or a Phase 1 stub's first save). A hand-typed recipe takes the
+        // cheap branch; an import is checked field by field and attributed to whoever saves it,
+        // now. Rules have an evaluation budget, so the import branch never runs on later edits:
+        // after the first save the source must stay exactly as stored (so its shape, checked here
+        // when it was set, is not checked again on every write: S11 budget).
+        function newSource(s) {
+          // Hand-typed: exactly MANUAL_SOURCE (src/model/recipe.ts), no import data at all. One map
+          // comparison, which also keeps a new recipe with a layout inside the evaluation budget.
+          // An import names its importer, so it skips building the map (S11: budget for nutrition).
+          // The import branch reads every key it needs: a missing one is an error, which refuses the write.
+          return (s.get('importedBy', null) == null
+              && s == { 'kind': 'manual', 'platform': null, 'url': null, 'urlHash': null, 'author': null,
+                'authorUrl': null, 'importedAt': null, 'importedBy': null, 'extractedFrom': [] })
+            || (s.keys().hasOnly(['kind', 'platform', 'url', 'urlHash', 'author', 'authorUrl', 'importedAt', 'importedBy', 'extractedFrom', 'originalText'])
+              && s.kind in ['reel', 'video', 'website', 'scan', 'manual', 'ai-generated']
+              && (s.platform == null || s.platform in ['instagram', 'facebook', 'tiktok', 'youtube', 'threads'])
+              && (s.url == null || httpsUrl(s.url))
+              && (s.urlHash == null || (s.urlHash is string && s.urlHash.matches('^[a-f0-9]{64}$')))
+              && (s.author == null || (s.author is string && s.author.size() <= 100))
+              && (s.authorUrl == null || httpsUrl(s.authorUrl))
+              && s.importedBy == request.auth.uid
+              && s.importedAt == request.time
+              && s.extractedFrom is list && s.extractedFrom.size() <= 6
+              && (!('originalText' in s) || (s.originalText is string && s.originalText.size() <= 20000))
+              // 1113b: written by the advisor, so nobody's post or site to credit or link to.
+              && (s.kind != 'ai-generated' || (s.platform == null && s.url == null && s.urlHash == null && s.author == null && s.authorUrl == null)));
+        }
+        function shortId(v) {
+          return v is string && v.size() >= 1 && v.size() <= 40;
+        }
+        // Page layout (Phase 4b, src/model/layout.ts). Optional: recipes saved before it have none
+        // and get the default template (no migration). Rules check the shape and list sizes;
+        // per-block/image/decor fields and the fixed enums are checked by the Zod schema, and ids
+        // are short strings here so retiring a template or palette needs no rules deploy.
+        function validLayout(l) {
+          let keys = ['templateId', 'blocks', 'images', 'decor', 'theme', 'schemaVersion'];
+          let themeKeys = ['frameId', 'headingStyleId', 'subheadingStyleId', 'accentPaletteId', 'dividerId'];
+          return l is map && l.keys().hasOnly(keys) && l.keys().hasAll(keys)
+            && shortId(l.templateId)
+            && l.blocks is list && l.blocks.size() <= 20
+            && l.images is list && l.images.size() <= 40
+            && l.decor is list && l.decor.size() <= 12
+            && l.theme is map && l.theme.keys().hasOnly(themeKeys) && l.theme.keys().hasAll(themeKeys)
+            && shortId(l.theme.frameId) && shortId(l.theme.headingStyleId) && shortId(l.theme.subheadingStyleId)
+            && shortId(l.theme.accentPaletteId) && shortId(l.theme.dividerId)
+            && l.schemaVersion == 1;
+        }
+        // `old`: the stored recipe on update, {} on create. Rules have an evaluation budget (1000
+        // expressions, nearly used up by an import or a page-editor save), so the ingredient-group sum
+        // (up to ten indexed lookups), the layout and the nutrition run only when they changed; unchanged
+        // ones were checked when they were stored. Measured headroom (S11, emulator): an AI reel import
+        // with a cover, nutrition and 10 groups, a direct copy of a reel import with a shared cover,
+        // and an editor save of an imported version with a layout all pass (the first three did not before).
+        function validRecipe(d, old) {
+          // The 30-key list is built once (each list element counts against the budget).
+          let keys = recipeKeys();
+          let docKeys = d.keys();
+          return docKeys.hasOnly(keys.concat(['layout', 'parentRecipeId', 'versionLabel', 'nutrition', 'profile'])) && docKeys.hasAll(keys)
+            // The layout is checked when it changes (an unchanged one was checked when it was stored).
+            && (!('layout' in d) || ('layout' in old && d.layout == old.layout) || validLayout(d.layout))
+            // Phase 7: an optional version label ("הגרסה של אמא"), checked only when present and changed.
+            && (!('versionLabel' in d) || d.versionLabel == old.get('versionLabel', '') || isText(d.versionLabel, 0, 60))
+            && (!('nutrition' in d) || d.nutrition == null || d.nutrition == old.get('nutrition', null) || validNutrition(d.nutrition))
+            // Ratings: checked only when present and changed (an unchanged one was checked when it was stored).
+            && (!('profile' in d) || d.profile == null || d.profile == old.get('profile', null) || validProfile(d.profile))
+            && isText(d.title, 1, 200)
+            && isText(d.story, 0, 5000)
+            && isText(d.fromPerson, 0, 80)
+            && nullableInt(d.servings, 1, 1000)
+            && nullableInt(d.prepMin, 0, 10080)
+            && nullableInt(d.cookMin, 0, 10080)
+            && (d.kashrut == null || d.kashrut in ['meat', 'dairy', 'parve'])
+            && (d.ingredientGroups == old.get('ingredientGroups', null) || validGroups(d.ingredientGroups))
+            && d.steps is list && d.steps.size() <= 60
+            && tagList(d.dietIds) && tagList(d.occasionIds) && tagList(d.courseIds)
+            && tagList(d.mainIngredientIds) && tagList(d.cuisineIds)
+            && d.shabbatKeepWarm is bool && d.makeAhead is bool && d.servedCold is bool
+            && (d.passover == null || d.passover in ['kosherForPassover', 'containsKitniyot', 'no'])
+            && (d.coverImageId == null || recipeCoverImage(d.coverImageId, old))
+            && d.originalScanIds is list && d.originalScanIds.size() <= 20
+            && d.searchText is string && d.searchText.size() <= 30000
+            && d.updatedBy == request.auth.uid
+            && d.updatedAt == request.time
+            && d.version is int
+            && d.schemaVersion == 2;
+        }
+        // Soft delete: not deleted; moved to the trash now, by me; or already in the trash, unchanged.
+        function validTrashState(d, old) {
+          let wasAt = old.get('deletedAt', null);
+          return (d.deletedAt == null && d.deletedBy == null)
+            || (wasAt == null && d.deletedAt == request.time && d.deletedBy == request.auth.uid)
+            || (wasAt != null && d.deletedAt == wasAt && d.deletedBy == old.get('deletedBy', null));
+        }
+
+        // canEdit(f) in one lookup instead of two (exists + get): a non-member has no member doc, and
+        // reading its role is then an error, which refuses the write (S11: evaluation budget).
+        function editsBook() {
+          return get(memberPath(f, request.auth.uid)).data.role in ['owner', 'editor'];
+        }
+
+        allow get, list: if isMember(f);
+        allow create: if editsBook()
+          && validRecipe(request.resource.data, {})
+          && newSource(request.resource.data.source)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.version == 1
+          && request.resource.data.deletedAt == null
+          && request.resource.data.deletedBy == null
+          // Phase 6: a version ("save as a new version") points at a recipe of this same family.
+          // Checked here only: the rules' evaluation budget (1000 expressions) is nearly used up by
+          // a page-editor save, so updates do nothing more than one equality (below).
+          && (!('parentRecipeId' in request.resource.data)
+            || (isId(request.resource.data.parentRecipeId)
+              && exists(/databases/$(database)/documents/families/$(f)/recipes/$(request.resource.data.parentRecipeId))));
+        // Ratings: a write that changes nothing but the profile and/or the nutrition (src/recipes/api.ts →
+        // saveRecipeRatings, and the follow-up of every create that carries them). Checked on its own,
+        // cheaply: the most expensive full writes (an AI import with ten ingredient groups) are at the
+        // 1000-expression limit, so a create never carries the profile or the nutrition extras; they follow
+        // at once through here. Still version + 1, by me, now; a full recipe (schemaVersion 2) only; each
+        // changed value is checked whole (validProfile, validNutrition).
+        function ratingsOnly() {
+          let d = request.resource.data;
+          let old = resource.data;
+          return d.diff(old).affectedKeys().hasOnly(['profile', 'nutrition', 'version', 'updatedAt', 'updatedBy'])
+            && old.get('schemaVersion', 1) == 2
+            && d.version == old.get('version', 0) + 1
+            && d.updatedBy == request.auth.uid
+            && d.updatedAt == request.time
+            && (d.get('profile', null) == old.get('profile', null) || d.profile == null || validProfile(d.profile))
+            && (d.get('nutrition', null) == old.get('nutrition', null) || d.nutrition == null || validNutrition(d.nutrition));
+        }
+
+        // Every write is a full, valid document with version + 1, so a stale editor is rejected
+        // instead of silently overwriting someone else's save. Phase 1 stubs (no version) count as 0.
+        function fullUpdate() {
+          return validRecipe(request.resource.data, resource.data)
+            && request.resource.data.createdBy == resource.data.createdBy
+            && request.resource.data.createdAt == resource.data.createdAt
+            // Where a recipe came from never changes after the first save (Phase 1 stubs had none).
+            && (('source' in resource.data && request.resource.data.source == resource.data.source)
+              || (!('source' in resource.data) && newSource(request.resource.data.source)))
+            && request.resource.data.version == resource.data.get('version', 0) + 1
+            // Which recipe a version came from never changes (and an original never gains a parent).
+            && request.resource.data.get('parentRecipeId', null) == resource.data.get('parentRecipeId', null)
+            && validTrashState(request.resource.data, resource.data);
+        }
+        // A ratings-only write is checked first (it is cheap, and a full check of it could exceed the budget).
+        allow update: if editsBook() && (ratingsOnly() || fullUpdate());
+        // Purge from the trash: the owner any time, an editor once 30 days have passed.
+        allow delete: if canEdit(f)
+          && resource.data.get('deletedAt', null) != null
+          && (isOwner(f) || request.time > resource.data.deletedAt + duration.value(30, 'd'));
+
+        // ---------- Phase 7: "הכנתי את זה" and comments, one doc per entry. Tests: tests/rules/phase7.rules.test.ts ----------
+        // Every member (viewers too) adds their own entries; only the author edits them. The author
+        // deletes their own (account deletion included), the owner moderates, and purging a recipe
+        // removes its entries in the same batch.
+        function recipeDocPath() {
+          return /databases/$(database)/documents/families/$(f)/recipes/$(recipeId);
+        }
+        function canRemoveEntry() {
+          return (signedIn() && resource.data.uid == request.auth.uid)
+            || isOwner(f)
+            || (canEdit(f) && !existsAfter(recipeDocPath()));
+        }
+        // The name shown with an entry is the author's own member name, never free text (nobody
+        // posts as someone else); the UI shows the current member name anyway.
+        function newEntry(d) {
+          return isMember(f)
+            && d.uid == request.auth.uid
+            && d.displayName is string
+            && d.displayName == get(memberPath(f, request.auth.uid)).data.get('displayName', '')
+            && d.createdAt == request.time
+            && d.schemaVersion == 1
+            && exists(recipeDocPath());
+        }
+
+        match /madeIt/{entryId} {
+          // A photo, if any, lives in the author's own folder (the Worker signs madeit uploads there).
+          function validMade(d) {
+            return d.keys().hasOnly(['uid', 'displayName', 'date', 'note', 'imageId', 'createdAt', 'schemaVersion'])
+              && d.keys().hasAll(['uid', 'displayName', 'date', 'note', 'imageId', 'createdAt', 'schemaVersion'])
+              && d.date is string && d.date.matches('^20[0-9]{2}-[01][0-9]-[0-3][0-9]$')
+              && isText(d.note, 0, 500)
+              && (d.imageId == null
+                || (familyImage(d.imageId) && d.imageId.matches('^families/' + f + '/madeit/' + request.auth.uid + '/[A-Za-z0-9_-]+$')));
+          }
+          allow get, list: if isMember(f);
+          allow create: if isId(entryId) && newEntry(request.resource.data) && validMade(request.resource.data);
+          allow update: if isMember(f)
+            && resource.data.uid == request.auth.uid
+            && changedKeys().hasOnly(['date', 'note', 'imageId'])
+            && validMade(request.resource.data);
+          allow delete: if canRemoveEntry();
+        }
+
+        match /comments/{entryId} {
+          allow get, list: if isMember(f);
+          allow create: if isId(entryId) && newEntry(request.resource.data)
+            && request.resource.data.keys().hasOnly(['uid', 'displayName', 'text', 'createdAt', 'editedAt', 'schemaVersion'])
+            && request.resource.data.keys().hasAll(['uid', 'displayName', 'text', 'createdAt', 'editedAt', 'schemaVersion'])
+            && isText(request.resource.data.text, 1, 1000)
+            && request.resource.data.editedAt == null;
+          allow update: if isMember(f)
+            && resource.data.uid == request.auth.uid
+            && changedKeys().hasOnly(['text', 'editedAt'])
+            && isText(request.resource.data.text, 1, 1000)
+            && request.resource.data.editedAt == request.time;
+          allow delete: if canRemoveEntry();
+        }
+      }
+
+      // ---------- Phase 7: weekly meal planner, one doc per Sunday-first week (id "YYYY-Www") ----------
+      // Slots are fixed keys (src/planner/week.ts → SLOT_KEYS), each a list of ≤8 recipe ids.
+      // Editors write (one slot at a time, as a merge), every member reads.
+      match /plans/{weekId} {
+        function slotOk(s, k) {
+          return s.get(k, []) is list && s.get(k, []).size() <= 8;
+        }
+        // v1 (Phase 7): seven fixed slots of recipe-id lists. Still accepted for clients that
+        // haven't updated; the app replaces a v1 week whole with its v2 form on the first edit.
+        function validPlanV1(d) {
+          return d.slots.keys().hasOnly(['sun', 'mon', 'tue', 'wed', 'thu', 'friDinner', 'satLunch'])
+            && slotOk(d.slots, 'sun') && slotOk(d.slots, 'mon') && slotOk(d.slots, 'tue') && slotOk(d.slots, 'wed')
+            && slotOk(d.slots, 'thu') && slotOk(d.slots, 'friDinner') && slotOk(d.slots, 'satLunch');
+        }
+        // v2 (1113b item 2): "<day>_<meal item id>" → "recipeId,recipeId" (at most 8). Rules can't
+        // loop, so every key and every value is checked by one regex over the joined lists.
+        // Each list is joined twice with two different separators (neither allowed inside an id):
+        // a value hiding one separator (e.g. "a|a|a…" to dodge the 8-per-meal cap) breaks the other
+        // join's regex. Same for a "," hidden inside a key. (Security review of PR #10.)
+        function validPlanV2(d) {
+          return d.slots.size() <= 84
+            && (d.slots.size() == 0
+              || (d.slots.keys().join(',').matches('^(sun|mon|tue|wed|thu|fri|sat)_[A-Za-z0-9_-]{1,40}(,(sun|mon|tue|wed|thu|fri|sat)_[A-Za-z0-9_-]{1,40})*$')
+                && d.slots.keys().join(';').matches('^(sun|mon|tue|wed|thu|fri|sat)_[A-Za-z0-9_-]{1,40}(;(sun|mon|tue|wed|thu|fri|sat)_[A-Za-z0-9_-]{1,40})*$')
+                && d.slots.values().join('|').matches('^([A-Za-z0-9_-]{1,128}(,[A-Za-z0-9_-]{1,128}){0,7})?([|]([A-Za-z0-9_-]{1,128}(,[A-Za-z0-9_-]{1,128}){0,7})?)*$')
+                && d.slots.values().join('#').matches('^([A-Za-z0-9_-]{1,128}(,[A-Za-z0-9_-]{1,128}){0,7})?([#]([A-Za-z0-9_-]{1,128}(,[A-Za-z0-9_-]{1,128}){0,7})?)*$')));
+        }
+        function validPlan(d) {
+          return d.keys().hasOnly(['slots', 'updatedBy', 'updatedAt', 'schemaVersion'])
+            && d.keys().hasAll(['slots', 'updatedBy', 'updatedAt', 'schemaVersion'])
+            && d.slots is map
+            && ((d.schemaVersion == 1 && validPlanV1(d)) || (d.schemaVersion == 2 && validPlanV2(d)))
+            && d.updatedBy == request.auth.uid
+            && d.updatedAt == request.time;
+        }
+        allow get, list: if isMember(f);
+        allow create, update: if canEdit(f)
+          && weekId.matches('^20[0-9]{2}-W(0[1-9]|[1-4][0-9]|5[0-3])$')
+          && validPlan(request.resource.data);
+        allow delete: if canEdit(f);
+      }
+
+      // ---------- Phase 7: my favourite recipes in this family; private to me ----------
+      match /favorites/{uid} {
+        function isMe() {
+          return signedIn() && uid == request.auth.uid;
+        }
+        allow get: if isMe() && isMember(f);
+        allow list: if false;
+        allow create, update: if isMe() && isMember(f)
+          && request.resource.data.keys().hasOnly(['recipeIds', 'updatedAt', 'schemaVersion'])
+          && request.resource.data.keys().hasAll(['recipeIds', 'updatedAt', 'schemaVersion'])
+          && request.resource.data.recipeIds is list && request.resource.data.recipeIds.size() <= 500
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.schemaVersion == 1;
+        allow delete: if isMe() || isOwner(f);
+      }
+
+      // ---------- option lists (PLAN.md §13א): families/{f}/options/{listId}/items/{itemId} ----------
+      // The list doc is a "seeded" marker. Items carry an immutable systemKey that only seeding sets.
+      match /options/{listId} {
+        function isList() {
+          return listId in ['course', 'mainIngredient', 'cuisine', 'diet', 'occasion', 'unit', 'aisle', 'meal'];
+        }
+        // getAfter, so the owner can seed in the same batch that creates the family.
+        function canEditAfter() {
+          return signedIn() && getAfter(memberPath(f, request.auth.uid)).data.role in ['owner', 'editor'];
+        }
+        function listPath() {
+          return /databases/$(database)/documents/families/$(f)/options/$(listId);
+        }
+
+        allow get, list: if isMember(f);
+        allow create: if isList() && canEditAfter()
+          && request.resource.data.keys().hasOnly(['seededAt', 'schemaVersion'])
+          && request.resource.data.keys().hasAll(['seededAt', 'schemaVersion'])
+          && request.resource.data.seededAt == request.time
+          && request.resource.data.schemaVersion == 1;
+        allow update: if false;
+        // Phase 7: only when the whole family is deleted in the same batch.
+        allow delete: if isOwner(f) && !existsAfter(familyPath(f));
+
+        match /items/{itemId} {
+          function validItem(d) {
+            // `hidden` (1113b): a meal the planner doesn't show; optional on every list.
+            return d.keys().hasOnly(['label', 'normLabel', 'order', 'systemKey', 'archived', 'schemaVersion', 'hidden'])
+              && d.keys().hasAll(['label', 'normLabel', 'order', 'systemKey', 'archived', 'schemaVersion'])
+              && isText(d.label, 1, 40)
+              && isText(d.normLabel, 1, 80)
+              && d.order is number
+              && d.archived is bool
+              && d.get('hidden', false) is bool
+              && (d.systemKey == null || (d.systemKey is string && d.systemKey.matches('^[a-z][a-z0-9-]{0,39}$')))
+              && d.schemaVersion == 1;
+          }
+          function seeding() {
+            return !exists(listPath()) && existsAfter(listPath());
+          }
+
+          allow get, list: if isMember(f);
+          allow create: if isList() && isId(itemId) && canEditAfter()
+            && validItem(request.resource.data)
+            && (request.resource.data.systemKey == null || seeding());
+          allow update: if isList() && canEdit(f)
+            && validItem(request.resource.data)
+            && request.resource.data.systemKey == resource.data.systemKey
+            && changedKeys().hasOnly(['label', 'normLabel', 'order', 'archived', 'hidden']);
+          // Items the code relies on (systemKey) are archived, never deleted. "In use" is checked
+          // by the client, which archives instead (rules cannot query recipes).
+          allow delete: if (canEdit(f) && resource.data.systemKey == null)
+            || (isOwner(f) && !existsAfter(familyPath(f)));
+        }
+      }
+
+      // ---------- shopping lists (Phase 6, PLAN.md §4 item 10). Tests: tests/rules/phase6.rules.test.ts ----------
+      // One doc per list, one doc per item, so two people ticking items at once never collide and
+      // a viewer's "already have it" is a single-field change the rules can check exactly.
+      match /shoppingLists/{listId} {
+        function validList(d) {
+          return d.keys().hasOnly(['name', 'createdBy', 'createdAt', 'schemaVersion'])
+            && d.keys().hasAll(['name', 'createdBy', 'createdAt', 'schemaVersion'])
+            && isText(d.name, 1, 60)
+            && d.schemaVersion == 1;
+        }
+
+        allow get, list: if isMember(f);
+        allow create: if canEdit(f) && isId(listId)
+          && validList(request.resource.data)
+          && request.resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+        allow update: if canEdit(f)
+          && changedKeys().hasOnly(['name'])
+          && isText(request.resource.data.name, 1, 60);
+        allow delete: if canEdit(f);
+
+        match /items/{itemId} {
+          function validItem(d) {
+            return d.keys().hasOnly(['name', 'qty', 'unitId', 'aisleId', 'checked', 'fromRecipeIds', 'addedBy', 'addedAt', 'schemaVersion'])
+              && d.keys().hasAll(['name', 'qty', 'unitId', 'aisleId', 'checked', 'fromRecipeIds', 'addedBy', 'addedAt', 'schemaVersion'])
+              && isText(d.name, 1, 120)
+              && (d.qty == null || (d.qty is number && d.qty >= 0 && d.qty <= 100000))
+              && (d.unitId == null || isId(d.unitId))
+              && (d.aisleId == null || isId(d.aisleId))
+              && d.checked is bool
+              && d.fromRecipeIds is list && d.fromRecipeIds.size() <= 20
+              && d.schemaVersion == 1;
+          }
+          function shoppingListPath() {
+            return /databases/$(database)/documents/families/$(f)/shoppingLists/$(listId);
+          }
+
+          allow get, list: if isMember(f);
+          // existsAfter: a list and its first items can be written in one batch; no orphan items.
+          allow create: if canEdit(f) && isId(itemId)
+            && validItem(request.resource.data)
+            && request.resource.data.addedBy == request.auth.uid
+            && request.resource.data.addedAt == request.time
+            && existsAfter(shoppingListPath());
+          // Editors change anything but who added it and when. Viewers may only tick "already have
+          // it" (decided for Phase 6: OPEN_QUESTIONS.md). One changed key, a bool: cheap to check.
+          allow update: if (canEdit(f)
+              && validItem(request.resource.data)
+              && request.resource.data.addedBy == resource.data.addedBy
+              && request.resource.data.addedAt == resource.data.addedAt)
+            || (isMember(f)
+              && changedKeys().hasOnly(['checked'])
+              && request.resource.data.checked is bool);
+          allow delete: if canEdit(f);
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,79 @@
+{
+  "name": "family-cookbook",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "version": "0.19.1",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "size": "node scripts/check-bundle.mjs dist",
+    "check:security": "node scripts/check-security.mjs",
+    "preview": "vite preview",
+    "typecheck": "tsc -b --noEmit",
+    "lint": "npm run lint:js && npm run lint:css",
+    "lint:js": "eslint .",
+    "lint:css": "stylelint \"src/**/*.css\"",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "e2e": "playwright test",
+    "e2e:guards": "playwright test --project=layout-guards-lib",
+    "e2e:webkit": "playwright test --project=webkit",
+    "test:rules": "firebase emulators:exec --only firestore --project demo-my-family-cooks \"vitest run -c vitest.rules.config.ts\""
+  },
+  "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
+    "@fontsource/assistant": "^5.3.0",
+    "@fontsource/frank-ruhl-libre": "^5.3.0",
+    "@phosphor-icons/react": "^2.1.10",
+    "firebase": "^13.2.0",
+    "heic-to": "^1.5.2",
+    "lucide-react": "^1.70.0",
+    "minisearch": "^7.2.0",
+    "pdfjs-dist": "~6.4.299",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "workbox-window": "^7.4.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.0",
+    "@eslint/js": "^10.0.1",
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@hebcal/core": "^6.16.0",
+    "@playwright/test": "^1.65.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
+    "eslint": "^10.14.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.7",
+    "fake-indexeddb": "^6.2.8",
+    "firebase-tools": "^15.35.0",
+    "globals": "^17.14.0",
+    "jsdom": "^31.0.0",
+    "minimatch": "^10.2.6",
+    "sharp": "^0.35.5",
+    "stylelint": "^18.0.0",
+    "stylelint-config-standard": "^41.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.72.1",
+    "vite": "^8.3.6",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.0",
+    "workbox-build": "^7.4.1"
+  },
+  "overrides": {
+    "@firebase/firestore": {
+      "@grpc/grpc-js": "^1.14.7"
+    }
+  }
+}

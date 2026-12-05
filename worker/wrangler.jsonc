@@ -1,0 +1,96 @@
+// Family cookbook Worker (PLAN.md §5): signs Cloudinary uploads and destroys images for family
+// members, and runs AI import (Gemini) for editors. Deploying is a user step (see README.md).
+// Secrets (never in this file): CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET, GEMINI_API_KEY → `wrangler secret put`.
+// Locally they come from .dev.vars (gitignored; see .dev.vars.example).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The local (demo, emulator) config. Its own name, so a bare `wrangler deploy` can never overwrite
+  // staging or production with AUTH_EMULATOR on. Deploy only with `--env staging|production`.
+  "name": "family-cookbook-worker-dev",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-01",
+  "observability": { "enabled": true },
+
+  // Local development only (wrangler dev + the Firebase emulators). The demo- project id is
+  // what allows the emulator settings below; the code refuses them for any real project.
+  "vars": {
+    "FIREBASE_PROJECT_ID": "demo-my-family-cooks",
+    "ALLOWED_ORIGINS": "http://127.0.0.1:5000,http://localhost:5173",
+    "CLOUDINARY_CLOUD_NAME": "demo-cookbook",
+    "CLOUDINARY_SIGNATURE_ALGORITHM": "sha256",
+    "AUTH_EMULATOR": "true",
+    "FIRESTORE_BASE": "http://127.0.0.1:8080",
+    "CLOUDINARY_API_BASE": "http://127.0.0.1:8790",
+    // Gemini model: configuration, not code (Google retires models). Check AI Studio for the current name.
+    "GEMINI_MODEL": "gemini-3.8-flash",
+    // e2e only: every third-party request (pages, oEmbed, Gemini) goes to a local stub.
+    "EGRESS_STUB": ""
+  },
+  // Workers Rate Limiting API (Free plan): per-user budgets for uploads, AI import, and video.
+  "ratelimits": [
+    { "name": "UPLOAD_LIMITER", "namespace_id": "1001", "simple": { "limit": 30, "period": 60 } },
+    { "name": "AI_LIMITER", "namespace_id": "1011", "simple": { "limit": 20, "period": 60 } },
+    { "name": "VIDEO_LIMITER", "namespace_id": "1021", "simple": { "limit": 2, "period": 60 } },
+    // Cook mode's readout (/ai/tts) on its own budget, so reading steps aloud never blocks an import.
+    // About 2 calls per step (the step, the next one prefetched): 30 a minute covers skipping through a recipe.
+    { "name": "TTS_LIMITER", "namespace_id": "1031", "simple": { "limit": 30, "period": 60 } },
+    // The voice fallback's clips (/ai/voice), apart from the import too: the app sends at most 6 a minute.
+    { "name": "VOICE_LIMITER", "namespace_id": "1041", "simple": { "limit": 10, "period": 60 } }
+  ],
+  // S6: the per-user daily AI caps, one SQLite-backed Durable Object per user (Free plan: SQLite
+  // classes only). Bindings and migrations are not inherited by the envs below, so each repeats them.
+  // `wrangler dev` runs the class locally (miniflare); the e2e run keeps its state in a fresh folder.
+  "durable_objects": { "bindings": [{ "name": "DAILY_QUOTA", "class_name": "DailyQuotaCounter" }] },
+  "migrations": [{ "tag": "v1-daily-quota", "new_sqlite_classes": ["DailyQuotaCounter"] }],
+
+  "env": {
+    "staging": {
+      "name": "family-cookbook-worker-staging",
+      "vars": {
+        "FIREBASE_PROJECT_ID": "my-family-cooks-staging",
+        "ALLOWED_ORIGINS": "https://my-family-cooks-staging.web.app,https://my-family-cooks-staging.firebaseapp.com",
+        "CLOUDINARY_CLOUD_NAME": "nkzpoity",
+        "CLOUDINARY_SIGNATURE_ALGORITHM": "sha256",
+        // Local-only switches, explicitly off (the code also ignores them for non-demo projects).
+        "AUTH_EMULATOR": "",
+        "FIRESTORE_BASE": "",
+        "CLOUDINARY_API_BASE": "",
+        "EGRESS_STUB": "",
+        "GEMINI_MODEL": "gemini-3.8-flash"
+      },
+      "ratelimits": [
+        { "name": "UPLOAD_LIMITER", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } },
+        { "name": "AI_LIMITER", "namespace_id": "1012", "simple": { "limit": 20, "period": 60 } },
+        { "name": "VIDEO_LIMITER", "namespace_id": "1022", "simple": { "limit": 2, "period": 60 } },
+        { "name": "TTS_LIMITER", "namespace_id": "1032", "simple": { "limit": 30, "period": 60 } },
+        { "name": "VOICE_LIMITER", "namespace_id": "1042", "simple": { "limit": 10, "period": 60 } }
+      ],
+      "durable_objects": { "bindings": [{ "name": "DAILY_QUOTA", "class_name": "DailyQuotaCounter" }] },
+      "migrations": [{ "tag": "v1-daily-quota", "new_sqlite_classes": ["DailyQuotaCounter"] }]
+    },
+    "production": {
+      "name": "family-cookbook-worker",
+      "vars": {
+        "FIREBASE_PROJECT_ID": "my-family-cooks",
+        "ALLOWED_ORIGINS": "https://my-family-cooks.web.app,https://my-family-cooks.firebaseapp.com",
+        "CLOUDINARY_CLOUD_NAME": "nkzpoity",
+        "CLOUDINARY_SIGNATURE_ALGORITHM": "sha256",
+        // Local-only switches, explicitly off (the code also ignores them for non-demo projects).
+        "AUTH_EMULATOR": "",
+        "FIRESTORE_BASE": "",
+        "CLOUDINARY_API_BASE": "",
+        "EGRESS_STUB": "",
+        "GEMINI_MODEL": "gemini-3.8-flash"
+      },
+      "ratelimits": [
+        { "name": "UPLOAD_LIMITER", "namespace_id": "1003", "simple": { "limit": 30, "period": 60 } },
+        { "name": "AI_LIMITER", "namespace_id": "1013", "simple": { "limit": 20, "period": 60 } },
+        { "name": "VIDEO_LIMITER", "namespace_id": "1023", "simple": { "limit": 2, "period": 60 } },
+        { "name": "TTS_LIMITER", "namespace_id": "1033", "simple": { "limit": 30, "period": 60 } },
+        { "name": "VOICE_LIMITER", "namespace_id": "1043", "simple": { "limit": 10, "period": 60 } }
+      ],
+      "durable_objects": { "bindings": [{ "name": "DAILY_QUOTA", "class_name": "DailyQuotaCounter" }] },
+      "migrations": [{ "tag": "v1-daily-quota", "new_sqlite_classes": ["DailyQuotaCounter"] }]
+    }
+  }
+}

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#fbf6ec" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1e1a17" media="(prefers-color-scheme: dark)" />
+    <title>ספר המתכונים של המשפחה</title>
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="ספר המתכונים של המשפחה" />
+    <meta property="og:description" content="המתכונים, הטעמים והזיכרונות של המשפחה שלנו במקום אחד — הצטרפו ליצירה המשפחתית המשותפת." />
+    <meta property="og:image" content="https://my-family-cooks.web.app/icons/icon-512.png" />
+    <meta property="og:image:width" content="512" />
+    <meta property="og:image:height" content="512" />
+    <link rel="icon" href="/icons/favicon.ico" sizes="16x16 32x32 48x48" />
+    <link rel="icon" href="/icons/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="icon" href="/icons/favicon-16.png" type="image/png" sizes="16x16" />
+    <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
+    <script src="/prefs-boot.js"></script>
+    <!-- Fonts: src/fonts.css (self-hosted, UX D3). The two above-the-fold files are preloaded at build time (vite.config.ts). -->
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- Before the module script: a browser too old for the app (Safari 12 draws a blank page) gets a notice instead. External, ES5: the CSP forbids inline scripts. -->
+    <script src="/browser-check.js"></script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

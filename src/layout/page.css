@@ -1,0 +1,164 @@
+/* Recipe page layouts (PLAN.md §13א feature 4). Values must match src/layout/palettes.ts
+   (checked by palettes.test.ts, which also checks every pair for WCAG AA in both themes). */
+
+/* ---------- accent palettes ---------- */
+[data-palette='terracotta'] {
+  --accent: #a8482a;
+  --accent-strong: #8c3a20;
+  --on-accent: #fffdf8;
+}
+
+[data-palette='olive'] {
+  --accent: #5f6b2d;
+  --accent-strong: #4a5422;
+  --on-accent: #fffdf8;
+}
+
+[data-palette='plum'] {
+  --accent: #8a3b62;
+  --accent-strong: #6e2c4d;
+  --on-accent: #fffdf8;
+}
+
+[data-palette='teal'] {
+  --accent: #23706f;
+  --accent-strong: #1a5756;
+  --on-accent: #fffdf8;
+}
+
+[data-palette='honey'] {
+  --accent: #8a5a12;
+  --accent-strong: #6f470c;
+  --on-accent: #fffdf8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) [data-palette='terracotta'] {
+    --accent: #e8916b;
+    --accent-strong: #f2a582;
+    --on-accent: #1e1a17;
+  }
+
+  :root:not([data-theme='light']) [data-palette='olive'] {
+    --accent: #b7c483;
+    --accent-strong: #cbd69c;
+    --on-accent: #1e1a17;
+  }
+
+  :root:not([data-theme='light']) [data-palette='plum'] {
+    --accent: #e39cc0;
+    --accent-strong: #efb7d3;
+    --on-accent: #1e1a17;
+  }
+
+  :root:not([data-theme='light']) [data-palette='teal'] {
+    --accent: #7cc8c4;
+    --accent-strong: #9ed8d4;
+    --on-accent: #1e1a17;
+  }
+
+  :root:not([data-theme='light']) [data-palette='honey'] {
+    --accent: #e2b25c;
+    --accent-strong: #ecc57f;
+    --on-accent: #1e1a17;
+  }
+}
+
+:root[data-theme='dark'] [data-palette='terracotta'] {
+  --accent: #e8916b;
+  --accent-strong: #f2a582;
+  --on-accent: #1e1a17;
+}
+
+:root[data-theme='dark'] [data-palette='olive'] {
+  --accent: #b7c483;
+  --accent-strong: #cbd69c;
+  --on-accent: #1e1a17;
+}
+
+:root[data-theme='dark'] [data-palette='plum'] {
+  --accent: #e39cc0;
+  --accent-strong: #efb7d3;
+  --on-accent: #1e1a17;
+}
+
+:root[data-theme='dark'] [data-palette='teal'] {
+  --accent: #7cc8c4;
+  --accent-strong: #9ed8d4;
+  --on-accent: #1e1a17;
+}
+
+:root[data-theme='dark'] [data-palette='honey'] {
+  --accent: #e2b25c;
+  --accent-strong: #ecc57f;
+  --on-accent: #1e1a17;
+}
+
+/* ---------- the "corners" frame: two L-shaped ornaments, drawn in the padding ---------- */
+.rp-frame-corners {
+  position: relative;
+}
+
+.rp-frame-corners::before,
+.rp-frame-corners::after {
+  position: absolute;
+  inline-size: 2.5rem;
+  block-size: 2.5rem;
+  border-color: var(--accent);
+  border-style: solid;
+  content: '';
+  pointer-events: none;
+}
+
+.rp-frame-corners::before {
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  border-width: 0;
+  border-block-start-width: 0.25rem;
+  border-inline-start-width: 0.25rem;
+  border-start-start-radius: 0.75rem;
+}
+
+.rp-frame-corners::after {
+  inset-block-end: 0;
+  inset-inline-end: 0;
+  border-width: 0;
+  border-block-end-width: 0.25rem;
+  border-inline-end-width: 0.25rem;
+  border-end-end-radius: 0.75rem;
+}
+
+/* ---------- print: A4, blocks don't split, headings never end a page ---------- */
+@page {
+  size: a4;
+  margin: 12mm;
+}
+
+@media print {
+  [data-print-hide] {
+    display: none !important;
+  }
+
+  [data-recipe-page] h2,
+  [data-recipe-page] h3 {
+    break-after: avoid;
+  }
+
+  [data-recipe-page] figure,
+  [data-recipe-page] img,
+  [data-recipe-page] li,
+  [data-recipe-page] [data-keep] {
+    break-inside: avoid;
+  }
+
+  [data-recipe-page] p {
+    orphans: 3;
+    widows: 3;
+  }
+}
+
+/* ---------- the page editor: elements a layout guard flagged ---------- */
+[data-guard-hit] {
+  outline: 0.1875rem dashed var(--danger);
+  outline-offset: 0.125rem;
+}

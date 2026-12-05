@@ -1,0 +1,26 @@
+{
+  "extends": ["stylelint-config-standard"],
+  "rules": {
+    "at-rule-no-unknown": [true, { "ignoreAtRules": ["theme", "custom-variant", "utility", "variant", "apply", "source", "plugin", "config", "reference"] }],
+    "at-rule-no-deprecated": null,
+    "nesting-selector-no-missing-scoping-root": [true, { "ignoreAtRules": ["custom-variant"] }],
+    "import-notation": "string",
+    "property-disallowed-list": [
+      [
+        "left", "right",
+        "/^margin-(left|right)$/", "/^padding-(left|right)$/",
+        "/^border-(left|right)(-.*)?$/", "/^border-(top|bottom)-(left|right)-radius$/",
+        "/^scroll-(margin|padding)-(left|right)$/"
+      ],
+      { "message": "Use logical properties (inset-inline-*, margin-inline-*, padding-inline-*, border-inline-*, border-*-*-radius) instead of physical left/right (PLAN.md §11.7)" }
+    ],
+    "declaration-property-value-disallowed-list": [
+      { "/^(float|clear|text-align)$/": ["left", "right"] },
+      { "message": "Use start/end instead of left/right (PLAN.md §11.7)" }
+    ],
+    "declaration-property-unit-disallowed-list": [
+      { "/^font(-size)?$/": ["px"], "line-height": ["px"] },
+      { "message": "Font sizes must be in rem (PLAN.md §11.8)" }
+    ]
+  }
+}

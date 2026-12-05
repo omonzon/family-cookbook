@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "my-family-cooks",
+    "staging": "my-family-cooks-staging"
+  }
+}

@@ -1,0 +1,48 @@
+/* The printed family book (#/book, Phase 7 item 4): a cover, a table of contents, one recipe per
+   page. Page numbers come from the @page margin box where the browser supports it (Chrome 131+);
+   elsewhere the book prints without them. */
+
+@page {
+  @bottom-center {
+    content: counter(page);
+    font-size: 0.75rem;
+  }
+}
+
+@page :first {
+  @bottom-center {
+    content: none;
+  }
+}
+
+[data-book] h1,
+[data-book] h2,
+[data-book] h3 {
+  break-after: avoid;
+}
+
+[data-book] img,
+[data-book] li {
+  break-inside: avoid;
+}
+
+@media print {
+  [data-book-cover] {
+    break-after: page;
+    min-block-size: 80vh;
+  }
+
+  [data-book-toc] {
+    break-after: page;
+  }
+
+  [data-book-recipe] + [data-book-recipe] {
+    break-before: page;
+  }
+
+  [data-book-preview] {
+    border: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+}

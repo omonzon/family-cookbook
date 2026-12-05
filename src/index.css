@@ -1,0 +1,313 @@
+@import 'tailwindcss';
+@import './fonts.css';
+
+/* Dark mode follows the resolved theme: explicit data-theme, or the OS when it is absent. */
+@custom-variant dark {
+  &:where([data-theme='dark'], [data-theme='dark'] *) {
+    @slot;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *) {
+      @slot;
+    }
+  }
+}
+
+/* ---------- Design tokens (PLAN.md §3): components use only these, never raw colours ---------- */
+:root {
+  color-scheme: light;
+
+  /* warm cream paper, dark ink, terracotta, olive */
+  --paper: #fbf6ec;
+  --surface: #fffdf8;
+  --surface-sunken: #f3eadb;
+  --ink: #2a211b;
+  --ink-muted: #5b4f45;
+  --line: #e0d2bd;
+  --accent: #a8482a; /* terracotta, 5.6:1 on paper */
+  --accent-strong: #8c3a20;
+  --on-accent: #fffdf8;
+  --olive: #56622a; /* 6.4:1 on paper */
+  --olive-soft: #e7ead3;
+  --focus: #1f5fa8;
+  --scrim: rgb(28 22 18 / 62%);
+  --on-scrim: #fffdf8; /* text over a photo, always on the scrim */
+  --danger: #a3261b;
+  --danger-soft: #fbe6e2;
+  --shadow: 0 0.0625rem 0.125rem rgb(60 40 20 / 8%), 0 0.5rem 1.5rem rgb(60 40 20 / 8%);
+  --bottom-nav-h: 3.5rem; /* the phone's bottom bar (BottomNav), before the home-indicator inset */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+
+    /* warm charcoal, not pure black */
+    --paper: #1e1a17;
+    --surface: #282220;
+    --surface-sunken: #171412;
+    --ink: #f2e9dc;
+    --ink-muted: #c7b9a8;
+    --line: #463b34;
+    --accent: #e8916b;
+    --accent-strong: #f2a582;
+    --on-accent: #1e1a17;
+    --olive: #b7c483;
+    --olive-soft: #343722;
+    --focus: #8ab8ff;
+    --scrim: rgb(10 8 6 / 66%);
+    --on-scrim: #fffdf8;
+    --danger: #ff9c8f;
+    --danger-soft: #3d1f1b;
+    --shadow: 0 0.0625rem 0.125rem rgb(0 0 0 / 30%), 0 0.5rem 1.5rem rgb(0 0 0 / 30%);
+  }
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --paper: #1e1a17;
+  --surface: #282220;
+  --surface-sunken: #171412;
+  --ink: #f2e9dc;
+  --ink-muted: #c7b9a8;
+  --line: #463b34;
+  --accent: #e8916b;
+  --accent-strong: #f2a582;
+  --on-accent: #1e1a17;
+  --olive: #b7c483;
+  --olive-soft: #343722;
+  --focus: #8ab8ff;
+  --scrim: rgb(10 8 6 / 66%);
+  --on-scrim: #fffdf8;
+  --danger: #ff9c8f;
+  --danger-soft: #3d1f1b;
+  --shadow: 0 0.0625rem 0.125rem rgb(0 0 0 / 30%), 0 0.5rem 1.5rem rgb(0 0 0 / 30%);
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-sunken: var(--surface-sunken);
+  --color-ink: var(--ink);
+  --color-ink-muted: var(--ink-muted);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
+  --color-olive: var(--olive);
+  --color-olive-soft: var(--olive-soft);
+  --color-focus: var(--focus);
+  --color-scrim: var(--scrim);
+  --color-on-scrim: var(--on-scrim);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --shadow-card: var(--shadow);
+  --font-display: 'Frank Ruhl Libre', 'David Libre', 'Times New Roman', serif;
+  --font-body: 'Assistant', 'Rubik', system-ui, sans-serif;
+}
+
+/* ---------- Base ---------- */
+@layer base {
+  html {
+    /* root font-size is set as a % by the text-size control; everything else is rem */
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-body);
+    line-height: 1.6;
+    text-size-adjust: 100%;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  body {
+    min-block-size: 100dvh;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    line-height: 1.2;
+    text-wrap: balance;
+  }
+
+  /* layout guards by design (PLAN.md §13א feature 5) */
+  img {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  p,
+  li,
+  h1,
+  h2,
+  h3,
+  dd,
+  figcaption {
+    overflow-wrap: anywhere;
+  }
+
+  :focus-visible {
+    outline: 0.1875rem solid var(--focus);
+    outline-offset: 0.125rem;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+/* UX B1: the phone's bottom navigation (BottomNav) is fixed, so the page keeps room for it: the
+   last row and the footer end above it. BottomNav sets data-bottom-nav on <html> while it is on
+   the page (it is gone in cook mode and the editors, and from 64rem up, where this rule is off).
+   The bar's own bottom padding is the home-indicator inset; viewport-fit=cover (index.html) makes
+   the page reach under it, so the room includes it. The side insets matter in landscape only
+   (a notch); the app is right-to-left, so the start side is the right one. */
+[data-page-frame] {
+  padding-inline: env(safe-area-inset-right, 0) env(safe-area-inset-left, 0);
+}
+
+@media screen and (width < 64rem) {
+  html[data-bottom-nav] [data-page-frame] {
+    /* + the bar's 1px top border */
+    padding-block-end: calc(var(--bottom-nav-h) + 1px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* UX C3: the toast bars (Toasts) stand above the bottom bar. */
+  html[data-bottom-nav] {
+    --toast-lift: calc(var(--bottom-nav-h) + 1px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* Story drop cap (PLAN.md §3). Logical float keeps it on the start side in RTL. */
+.story::first-letter {
+  float: inline-start;
+  margin-inline-end: 0.5rem;
+  color: var(--accent);
+  font-family: var(--font-display);
+  font-size: 3.4em;
+  font-weight: 900;
+  line-height: 0.9;
+}
+
+/* UX D4: a long book's tiles below the first screen are not laid out or painted until they scroll
+   near (the browser keeps the size it last measured: `auto`), so a 500-recipe list costs about one
+   screenful of layout. The first tiles are left out of this on purpose, so the top of the page and
+   anything measured there behaves exactly as before. */
+.tile-lazy {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 8rem;
+
+  /* content-visibility: auto applies paint containment: whatever paints outside this box is clipped, and
+     that is the 3 px keyboard focus ring (offset 2 px) and the card's shadow. The box gets 0.5rem of room
+     on every side and the negative margin gives it back, so nothing moves (the grid gap is 0.75rem or more). */
+  padding: 0.5rem;
+  margin: -0.5rem;
+}
+
+@media (width >= 40rem) {
+  .tile-lazy {
+    /* cards with a photo are about 20rem tall */
+    contain-intrinsic-block-size: auto 20rem;
+  }
+}
+
+/* Action row (ScrollRow): wraps on wide containers; one swipeable line below 64rem, so the
+   sticky home header stays short on phones and small tablets. The scroller is internal: it
+   never widens the page, and the layout guards clip its hidden items (no page-level scroll). */
+.scroll-row {
+  --scroll-row-fade: 2.5rem;
+
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.scroll-row > * {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@container (width < 64rem) {
+  .scroll-row {
+    flex-wrap: nowrap;
+    overflow: auto hidden;
+    overscroll-behavior-inline: contain;
+    -webkit-overflow-scrolling: touch;
+    scroll-snap-type: inline proximity;
+    scroll-padding-inline: var(--scroll-row-fade);
+
+    /* room for the focus ring, which the scroller would otherwise clip */
+    padding: 0.375rem;
+    margin: -0.375rem;
+    scrollbar-width: thin;
+  }
+
+  .scroll-row > * {
+    scroll-snap-align: start;
+  }
+
+  /* RTL: the start is on the right, the end on the left. */
+  .scroll-row[data-fade-end] {
+    mask-image: linear-gradient(to right, transparent, #000 var(--scroll-row-fade));
+  }
+
+  .scroll-row[data-fade-start] {
+    mask-image: linear-gradient(to left, transparent, #000 var(--scroll-row-fade));
+  }
+
+  .scroll-row[data-fade-start][data-fade-end] {
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--scroll-row-fade),
+      #000 calc(100% - var(--scroll-row-fade)),
+      transparent
+    );
+  }
+
+  @media (pointer: coarse) {
+    .scroll-row {
+      scrollbar-width: none;
+    }
+
+    .scroll-row::-webkit-scrollbar {
+      display: none;
+    }
+  }
+}
+
+@media print {
+  :root,
+  :root[data-theme='dark'] {
+    --paper: #fff;
+    --surface: #fff;
+    --surface-sunken: #f7f4ee;
+    --ink: #1a1410;
+    --ink-muted: #4a4039;
+    --line: #d4c8b8;
+  }
+
+  body {
+    background: #fff;
+    color: #1a1410;
+  }
+
+  [data-print-hide],
+  header,
+  footer {
+    display: none !important;
+  }
+
+  [data-page-frame] {
+    padding-block-end: 0 !important;
+  }
+}
