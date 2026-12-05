@@ -1,9 +1,9 @@
 # ספר המתכונים של המשפחה
 
 <p align="center">
-  <video src="https://github.com/omonzon/family-cookbook/raw/main/docs/media/brag.mp4" width="300" controls muted loop playsinline>
-    <a href="docs/media/brag.mp4">Watch the 26-second demo (MP4)</a>
-  </video>
+  <a href="docs/media/brag.mp4"><img src="docs/media/brag.gif" alt="A 26-second tour of the app: a recipe, cups to grams, ingredients by part, the AI advisor and dark mode" width="300"></a>
+  <br>
+  <sub><a href="docs/media/brag.mp4">Watch the full-quality video (MP4, 26 seconds)</a></sub>
 </p>
 
 A private family cookbook as a web app (PWA), in Hebrew and right-to-left. Each family keeps its own book: recipes with photos and the story behind them, who cooked what and when, and one place everybody can open from a phone.
