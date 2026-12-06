@@ -76,6 +76,8 @@ export default defineConfig({
     // Phase 6: the AI advisor (stub Gemini) and shopping lists (two browsers, offline); the owner's
     // "עדכון כל המתכונים" (bulk-update.spec.ts, its own family) is part of the advisor.
     { name: 'phase6', testMatch: /(phase6|bulk-update)\.spec\.ts/, dependencies: ['recipes'] },
+    // The shopping list's price card: public price files faked on the GitHub Pages origin, geolocation, a viewer.
+    { name: 'prices', testMatch: /prices\.spec\.ts/, dependencies: ['recipes'] },
     // Recipe ratings ("מדדים"): badges, health lights, clarity, filters, the backfill and the editor override (stub Gemini).
     { name: 'ratings', testMatch: /ratings\.spec\.ts/, dependencies: ['recipes'] },
     // "שאל על המתכון": a question about the open recipe, on its page and in cook mode (stub Gemini).

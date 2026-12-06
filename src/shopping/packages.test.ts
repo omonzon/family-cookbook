@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { INGREDIENTS } from '../model/ingredients';
 import { seedItems, type OptionItem } from '../model/options';
-import { AMOUNTS_KEY, PACKAGE_IDS, formatPackages, readAmountsMode, toPackages, writeAmountsMode } from './packages';
+import { AMOUNTS_KEY, PACKAGE_IDS, formatPackages, gramsPerPiece, itemAmount, readAmountsMode, toPackages, writeAmountsMode } from './packages';
 
 // Shopping amounts rounded UP to the packages the supermarket sells. Display only: the stored amount
 // stays exact. Units come from the seeded list with generated ids, found by systemKey, never by label.
@@ -137,5 +137,56 @@ describe('the choice is remembered on the device', () => {
     expect(window.localStorage.getItem(AMOUNTS_KEY)).toBe('exact');
     window.localStorage.setItem(AMOUNTS_KEY, 'javascript:alert(1)');
     expect(readAmountsMode()).toBe('packages');
+  });
+});
+
+// The one conversion shared with the price comparison (src/prices/cost.ts): the item's own amount in
+// grams, millilitres or pieces. Units are found by systemKey, so "קילוגרם" is never read as "גרם".
+describe('itemAmount: the one conversion from a shopping item to g, ml or pieces', () => {
+  const amount = (name: string, qty: number | null, unit: string | null, kind: 'mass' | 'volume' | 'count', hint = {}) => itemAmount({ name, qty, unitId: unit ? u(unit) : null }, UNITS, kind, hint);
+  it('mass: g and kg are told apart by their key, not by a label that contains the other', () => {
+    expect(UNITS.find((x) => x.systemKey === 'kg')?.label).toContain('ג');
+    expect(amount('קמח', 1.5, 'kg', 'mass')).toBe(1500);
+    expect(amount('קמח', 250, 'g', 'mass')).toBe(250);
+  });
+  it('mass from a cup goes through the dictionary density, then the hint, else nothing', () => {
+    expect(amount('סוכר', 1, 'cup', 'mass')).toBe(200);
+    expect(amount('תבלין סודי', 1, 'cup', 'mass')).toBeNull();
+    expect(amount('תבלין סודי', 1, 'cup', 'mass', { gPerCup: 120 })).toBe(120);
+  });
+  it('volume from ml, litres, cups and spoons; from grams through the density', () => {
+    expect(amount('חלב', 2, 'l', 'volume')).toBe(2000);
+    expect(amount('שמן', 1, 'cup', 'volume')).toBe(240);
+    expect(amount('שמן', 2, 'tbsp', 'volume')).toBe(30);
+    expect(amount('שמן', 216, 'g', 'volume')).toBeCloseTo(240, 5);
+  });
+  it('count: pieces, or a bare count; nothing from a weight', () => {
+    expect(amount('ביצים', 7, 'piece', 'count')).toBe(7);
+    expect(amount('ביצים', 6, null, 'count')).toBe(6);
+    expect(amount('ביצים', 100, 'g', 'count')).toBeNull();
+  });
+  it('pieces to mass only when a weight per piece is given (produce sold by weight)', () => {
+    expect(amount('בצלים', 4, 'piece', 'mass')).toBeNull();
+    expect(amount('בצלים', 4, 'piece', 'mass', { gPerPiece: 120 })).toBe(480);
+    expect(amount('בצלים', 4, null, 'mass', { gPerPiece: 120 })).toBe(480);
+    expect(amount('בצלים', 2, 'kg', 'mass', { gPerPiece: 120 })).toBe(2000);
+    expect(amount('בצלים', 2, 'cup', 'mass', { gPerPiece: 120 })).toBeNull();
+  });
+  it('no amount, zero, negative, non-finite, a unit id the list no longer has', () => {
+    for (const q of [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) expect(amount('קמח', q, 'g', 'mass')).toBeNull();
+    expect(itemAmount({ name: 'קמח', qty: 2, unitId: 'u_gone99' }, UNITS, 'mass')).toBeNull();
+    expect(amount('קמח', 2, 'pinch', 'mass')).toBeNull();
+  });
+});
+
+describe('gramsPerPiece', () => {
+  it('knows common produce by dictionary id, and the juice fruits, but not flour', () => {
+    expect(gramsPerPiece('onion')).toBe(120);
+    expect(gramsPerPiece('tomato')).toBe(120);
+    expect(gramsPerPiece('lemon')).toBe(100);
+    expect(gramsPerPiece('orange')).toBeGreaterThan(100);
+    expect(gramsPerPiece('flour')).toBeNull();
+    expect(gramsPerPiece('no-such-id')).toBeNull();
+    expect(gramsPerPiece('__proto__')).toBeNull();
   });
 });

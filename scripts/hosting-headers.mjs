@@ -30,6 +30,13 @@ export const E2E_EMULATORS = {
 /** Phase 5: the official reel/video players (frame-src), loaded only after a click. */
 export const EMBED_ORIGINS = ['https://www.youtube-nocookie.com', 'https://www.instagram.com', 'https://www.tiktok.com', 'https://www.facebook.com'];
 
+/**
+ * The static host of the price files (src/prices/config.ts), read by the browser from the price card
+ * (connect-src). Exactly this origin: no wildcard, and no other host. The emulator variant derives from
+ * firebase.json, so it carries it too.
+ */
+export const PRICES_ORIGIN = 'https://omonzon.github.io';
+
 export const WORKER_ORIGINS = [
   'https://family-cookbook-worker-staging.omonzon.workers.dev',
   'https://family-cookbook-worker.omonzon.workers.dev',

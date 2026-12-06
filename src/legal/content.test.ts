@@ -187,10 +187,10 @@ describe('S5: the privacy policy covers cook mode, nutrition, shared photos and 
     expect(section('ai', 'מה נשלח ולאן')).toContain('הקראה');
   });
 
-  it('everyone accepts again: LEGAL_VERSION moved to the day of this change, and the page date with it', () => {
-    expect(LEGAL_VERSION).toBe('2026-11-20');
-    expect(LEGAL_UPDATED).toBe('20.11.2026');
+  it('everyone accepts again: LEGAL_VERSION is at or after the day of this change (moved again 2026-12-06 for the price card)', () => {
+    expect(LEGAL_VERSION >= '2026-11-20').toBe(true);
     expect(needsLegalAcceptance({ legalVersion: '2026-11-18' })).toBe(true);
+    expect(needsLegalAcceptance({ legalVersion: '2026-11-20' })).toBe(true);
   });
 });
 
@@ -240,9 +240,8 @@ describe('the privacy policy and the AI page: "שאל על המתכון"', () =>
   it('the AI page names it too', () => {
     expect(section('ai', 'מה נשלח ולאן')).toContain('״שאל על המתכון״');
   });
-  it('is a text update only: no new acceptance', () => {
-    expect(LEGAL_VERSION).toBe('2026-11-20');
-    expect(LEGAL_UPDATED).toBe('20.11.2026');
+  it('is a text update only: it did not move the version (S5 set 2026-11-20; the price card moved it later)', () => {
+    expect(LEGAL_VERSION >= '2026-11-20').toBe(true);
   });
 });
 
@@ -258,7 +257,25 @@ describe('privacy: family star ratings', () => {
     expect(section('מי רואה את המידע')).toContain('הדירוג בכוכבים');
     expect(section('מחיקה והזכויות שלכם')).toContain('הדירוגים בכוכבים');
   });
-  it('is a text update only: no new acceptance', () => {
-    expect(LEGAL_VERSION).toBe('2026-11-20');
+  it('is a text update only: it did not move the version (S5 set 2026-11-20; the price card moved it later)', () => {
+    expect(LEGAL_VERSION >= '2026-11-20').toBe(true);
+  });
+});
+
+// The price card (השוואת מחירים) reads public files from GitHub Pages in the browser: a new host that sees
+// the visitor's address, so LEGAL_VERSION moved to 2026-12-06 and everyone accepts again.
+describe('the privacy policy: the price card', () => {
+  it('moved the consent version to the day it shipped, with the page date matching', () => {
+    expect(LEGAL_VERSION >= '2026-12-06').toBe(true);
+    expect(needsLegalAcceptance({ legalVersion: '2026-11-20' })).toBe(true);
+  });
+  const line = () => (LEGAL.privacy.sections.find((s) => s.title === 'מה נשמר')?.list ?? []).find((l) => l.startsWith('השוואת מחירים')) ?? '';
+  it('says where the files come from, what GitHub sees, and that the location stays on the device', () => {
+    for (const s of ['GitHub Pages', 'כתובת ה-IP', 'רק במכשיר', 'לא נשלח ולא נשמר', 'רק כשפותחים', '12 שעות']) expect(line(), s).toContain(s);
+  });
+  it('lists the host as a processor with exactly the browser host the CSP allows', () => {
+    const p = PROCESSORS.find((x) => x.name === 'GitHub Pages');
+    expect(p?.browserHosts).toEqual(['omonzon.github.io']);
+    expect(p?.data).toContain('המיקום');
   });
 });

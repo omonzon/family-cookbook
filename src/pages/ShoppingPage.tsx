@@ -8,6 +8,7 @@ import { Loading } from '../components/states';
 import { Button, Notice, SelectField, TextField } from '../components/ui';
 import type { Recipe } from '../model/recipe';
 import { labelOf, type OptionLists } from '../options/hooks';
+import { PriceComparison } from '../prices/PriceComparison';
 import { forceNavigate } from '../router';
 import { addManualItem, addRecipes, createList, deleteItems, deleteList, setChecked, useShoppingItems, useShoppingLists, type ShoppingList } from '../shopping/api';
 import { SHOPPING_LIMITS, groupByAisle, type ShoppingItem } from '../shopping/merge';
@@ -211,6 +212,7 @@ function ShoppingLists({ user, familyId, recipes, options, canEdit, addRecipeId,
                     })}
             </div>
           )}
+          {open.length > 0 && <PriceComparison items={groupByAisle(open, options.aisle).flatMap((g) => g.items)} units={options.unit} />}
           {have.length > 0 && (
             <section aria-labelledby="have-h" className="flex min-w-0 flex-col gap-2 rounded-2xl border border-line bg-sunken p-4" data-testid="shopping-have">
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">

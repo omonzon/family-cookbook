@@ -147,6 +147,11 @@ const HEBREW_FALLBACK_PATTERNS: [RegExp, string][] = [
   [hebrewWordPattern('קוטג', 'גבינה לבנה', 'ריקוטה'), 'cottage'],
 ];
 
+/** Default weight in grams of one piece of the ingredient with this dictionary id, or null when none is known. */
+export function unitWeightG(id: string): number | null {
+  return Object.hasOwn(NUTRITION_PER_100G, id) ? (NUTRITION_PER_100G[id]?.unitWeightG ?? null) : null;
+}
+
 function lookupPer100g(name: string): Per100g | null {
   const entry = lookupIngredient(name);
   if (entry && NUTRITION_PER_100G[entry.id]) {

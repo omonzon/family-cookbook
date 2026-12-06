@@ -21,13 +21,13 @@
         "headers": [
           {
             "key": "Content-Security-Policy",
-            "value": "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; font-src 'self'; img-src 'self' blob: https://res.cloudinary.com https://www.google.com/images/cleardot.gif; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://generativelanguage.googleapis.com https://api.cloudinary.com https://res.cloudinary.com https://family-cookbook-worker-staging.omonzon.workers.dev https://family-cookbook-worker.omonzon.workers.dev; worker-src 'self'; manifest-src 'self'; media-src blob:; frame-src https://my-family-cooks.web.app https://my-family-cooks-staging.web.app https://www.youtube-nocookie.com https://www.instagram.com https://www.tiktok.com https://www.facebook.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
+            "value": "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; font-src 'self'; img-src 'self' blob: https://res.cloudinary.com https://www.google.com/images/cleardot.gif; connect-src 'self' https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://generativelanguage.googleapis.com https://api.cloudinary.com https://res.cloudinary.com https://omonzon.github.io https://family-cookbook-worker-staging.omonzon.workers.dev https://family-cookbook-worker.omonzon.workers.dev; worker-src 'self'; manifest-src 'self'; media-src blob:; frame-src https://my-family-cooks.web.app https://my-family-cooks-staging.web.app https://www.youtube-nocookie.com https://www.instagram.com https://www.tiktok.com https://www.facebook.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; upgrade-insecure-requests"
           },
           { "key": "X-Frame-Options", "value": "DENY" },
           { "key": "Cross-Origin-Opener-Policy", "value": "same-origin-allow-popups" },
           {
             "key": "Permissions-Policy",
-            "value": "camera=(self), clipboard-write=(self), accelerometer=(), autoplay=(), bluetooth=(), browsing-topics=(), display-capture=(), encrypted-media=(), fullscreen=(self), geolocation=(), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(self), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(self), serial=(), usb=(), xr-spatial-tracking=()"
+            "value": "camera=(self), clipboard-write=(self), accelerometer=(), autoplay=(), bluetooth=(), browsing-topics=(), display-capture=(), encrypted-media=(), fullscreen=(self), geolocation=(self), gyroscope=(), hid=(), idle-detection=(), magnetometer=(), microphone=(self), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(self), serial=(), usb=(), xr-spatial-tracking=()"
           }
         ]
       },

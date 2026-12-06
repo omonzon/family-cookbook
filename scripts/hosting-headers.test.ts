@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { APP_DOCUMENT_PATHS, EMBED_ORIGINS, EMULATOR_ORIGINS, WORKER_ORIGINS, parseCsp, withEmulatorOrigins } from './hosting-headers.mjs';
+import { PRICES_BASE_URL } from '../src/prices/config';
+import { APP_DOCUMENT_PATHS, EMBED_ORIGINS, EMULATOR_ORIGINS, PRICES_ORIGIN, WORKER_ORIGINS, parseCsp, withEmulatorOrigins } from './hosting-headers.mjs';
 
 type HeaderBlock = { source?: string; regex?: string; headers: { key: string; value: string }[] };
 type FirebaseJson = { hosting: { headers: HeaderBlock[] } };
@@ -39,6 +40,8 @@ describe('Hosting security headers (firebase.json, production and staging)', () 
         'https://api.cloudinary.com',
         // Phase 4: the service worker fetches (and caches) recipe photos itself.
         'https://res.cloudinary.com',
+        // The price card reads the public price files (static JSON on GitHub Pages) in the browser.
+        'https://omonzon.github.io',
         ...WORKER_ORIGINS,
       ],
       'worker-src': ["'self'"],
@@ -89,7 +92,9 @@ describe('Hosting security headers (firebase.json, production and staging)', () 
     expect(pp.fullscreen).toBe('(self)');
     expect(pp['screen-wake-lock']).toBe('(self)');
     expect(pp.microphone).toBe('(self)');
-    const allowed = new Set(['camera', 'clipboard-write', 'fullscreen', 'screen-wake-lock', 'microphone']);
+    // The price card's "מצא סניפים קרובים", only on a click; the position never leaves the device.
+    expect(pp.geolocation).toBe('(self)');
+    const allowed = new Set(['camera', 'clipboard-write', 'fullscreen', 'screen-wake-lock', 'microphone', 'geolocation']);
     const others = Object.entries(pp).filter(([k]) => !allowed.has(k));
     expect(others.length).toBeGreaterThan(10);
     expect(others.filter(([, v]) => v !== '()')).toEqual([]);
@@ -142,6 +147,21 @@ describe('emulator variant of the CSP (e2e only, never deployed)', () => {
   it('does not modify firebase.json itself', () => {
     expect(JSON.stringify(firebaseJson)).not.toContain('127.0.0.1:9099"');
     expect(headersFor(firebaseJson, '/').get('content-security-policy')).not.toContain('127.0.0.1');
+  });
+});
+
+describe('price files host (connect-src)', () => {
+  it('is exactly one origin, the one the app reads from, in the deployed and the emulator CSP, and nowhere else', () => {
+    expect(PRICES_ORIGIN).toBe('https://omonzon.github.io');
+    expect(new URL(PRICES_BASE_URL).origin).toBe(PRICES_ORIGIN);
+    expect(PRICES_BASE_URL.startsWith('https://')).toBe(true);
+    for (const config of [firebaseJson, withEmulatorOrigins(firebaseJson) as FirebaseJson]) {
+      const csp = parseCsp(headersFor(config, '/').get('content-security-policy') ?? '');
+      expect(csp['connect-src']?.filter((s) => s.includes('github.io'))).toEqual([PRICES_ORIGIN]);
+      for (const [directive, sources] of Object.entries(csp)) {
+        if (directive !== 'connect-src') expect(sources, directive).not.toContain(PRICES_ORIGIN);
+      }
+    }
   });
 });
 

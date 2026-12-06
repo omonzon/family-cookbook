@@ -1,6 +1,6 @@
 import { test as base, expect } from '@playwright/test';
 import { E2E_PORTS, e2eOrigin } from '../scripts/e2e-ports.mjs';
-import { EMBED_ORIGINS, parseCsp } from '../scripts/hosting-headers.mjs';
+import { EMBED_ORIGINS, PRICES_ORIGIN, parseCsp } from '../scripts/hosting-headers.mjs';
 import { watchCsp } from './support/csp';
 
 // The e2e server is the Hosting emulator serving firebase.emulator.json: the firebase.json
@@ -16,13 +16,14 @@ base('the app document is served with the CSP and hardening headers', async ({ r
     expect(csp['object-src'], path).toEqual(["'none'"]);
     expect(csp['frame-ancestors'], path).toEqual(["'none'"]);
     expect(csp['connect-src'], path).toContain(e2eOrigin(E2E_PORTS.auth));
+    expect(csp['connect-src'], path).toContain(PRICES_ORIGIN);
     expect(csp['img-src'], path).toContain('https://res.cloudinary.com');
     // Phase 5: exactly the official players, for the click-to-load embed (also the share target path).
     for (const o of EMBED_ORIGINS) expect(csp['frame-src'], path).toContain(o);
     expect(h['x-frame-options'], path).toBe('DENY');
     expect(h['cross-origin-opener-policy'], path).toBe('same-origin-allow-popups');
     expect(h['permissions-policy'], path).toContain('camera=(self)');
-    for (const p of ['fullscreen=(self)', 'screen-wake-lock=(self)', 'microphone=(self)', 'geolocation=()', 'payment=()']) {
+    for (const p of ['fullscreen=(self)', 'screen-wake-lock=(self)', 'microphone=(self)', 'geolocation=(self)', 'payment=()']) {
       expect(h['permissions-policy'], path).toContain(p);
     }
   }

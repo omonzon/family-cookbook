@@ -21,6 +21,8 @@ const FRUITS: readonly { id: FruitId; name: string; forms: string[]; juiceMl: nu
   { id: 'lime', name: 'ליים', forms: ['ליים', 'ליימים'], juiceMl: 20 },
   { id: 'orange', name: 'תפוז', forms: ['תפוז', 'תפוזים'], juiceMl: 80 },
 ];
+/** Typical weight of one whole fruit, in grams (the price comparison buys these by the kilo). */
+export const FRUIT_PIECE_G: Record<FruitId, number> = { lemon: 100, lime: 70, orange: 200 };
 const ZEST_ML = 15;
 /** More than this much "juice" is a drink to buy (a litre of orange juice), not fruit to squeeze. */
 const MAX_JUICE_ML = 500;
