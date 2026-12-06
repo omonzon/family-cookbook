@@ -1,7 +1,7 @@
 {
   "name": "family-cookbook",
   "private": true,
-  "license": "AGPL-3.0-only",
+  "license": "MIT",
   "version": "0.19.1",
   "type": "module",
   "engines": {
